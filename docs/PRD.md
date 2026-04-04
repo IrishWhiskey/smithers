@@ -1,0 +1,416 @@
+# Smithers — Product Requirements Document
+
+## Overview
+
+Smithers is a lightweight, Rust-based orchestrator that runs AI agent CLIs in structured loops. It replaces [ralph-orchestrator](https://github.com/mikeyobrien/ralph-orchestrator), which accumulated significant complexity (web UI, Telegram bot, MCP server, 9 Rust crates, pub/sub event system) while its core loop remained buggy and unreliable.
+
+### North Star
+
+**Simple and robust first.** Smithers does one thing well: run a reliable state-machine loop over agent CLIs with deterministic hooks. No extra integrations, no abstractions beyond what the core loop requires. Higher-level features are added only after the foundation is battle-tested.
+
+### Why Not Ralph
+
+- **Buggy core loop**: stuck loops calling the same persona repeatedly, backend invocation failures, broken config path resolution
+- **No separation of concerns**: persona definitions and loop definitions tangled in one YAML file, making personas non-reusable
+- **Unpredictable behavior**: random worktree creation, temp file locations changing between versions (.agent -> .ralph/agent -> .ralph)
+- **Feature creep**: web dashboard, Telegram integration, MCP server mode, wave correlation system — all built before the loop worked reliably
+- **Poor documentation**: minimal docs that don't reflect frequent breaking changes
+
+---
+
+## Core Concepts
+
+Smithers has four core concepts:
+
+| Concept     | What it is                                   | Format        | Location                |
+|-------------|----------------------------------------------|---------------|-------------------------|
+| **Agent**   | A reusable prompt definition with declared output signals | Markdown + YAML frontmatter | `.smithers/agents/`     |
+| **Loop**    | A state machine wiring agents and hooks into a workflow   | TOML          | `.smithers/loops/`      |
+| **Hook**    | A deterministic script that participates in the loop as a first-class step | Shell script  | `.smithers/hooks/`      |
+| **Backend** | An AI agent CLI that Smithers invokes (e.g., Claude Code) | Configured    | `.smithers/config.toml` |
+
+---
+
+## Architecture
+
+### State Machine Model
+
+A loop is a **state machine**. Each state is a **step**, and each step is either:
+
+- **Agent step**: invokes an AI agent CLI with a prompt, parses the output for a signal
+- **Hook step**: runs a deterministic script, produces a signal based on exit code
+
+Both step types produce output signals and participate in transitions equally. Transitions are defined in the loop TOML file and map output signals to the next step.
+
+### Execution Flow
+
+```
+smithers run --loop tdd --feature add-auth
+         |
+         v
+  [Pre-run validation]  -- fail fast if anything is misconfigured
+         |
+         v
+  [Enter state machine at "entry" step]
+         |
+         v
+  [Run step] --> agent step: invoke backend CLI with prompt
+         |       hook step: run script
+         v
+  [Parse output signal]
+         |
+         +--> signal matches LOOP_COMPLETE --> stop
+         |
+         +--> signal matches a transition --> go to next step
+         |
+         +--> signal is invalid --> retry with error context (up to max_retries)
+         |
+         +--> max_retries exceeded --> abort
+```
+
+### Completion
+
+An agent signals completion by emitting `LOOP_COMPLETE` in its output. This is a universal signal that stops the loop regardless of which step emitted it.
+
+Magic strings are used for v1 (universally compatible with agent CLIs). A more deterministic mechanism (e.g., exit codes) may replace this in a future version.
+
+### Failure Handling
+
+When a step fails (invalid output, hook failure, backend crash):
+
+1. Smithers retries the step with the failure context injected into the prompt
+2. The injected message tells the agent what went wrong (e.g., "Invalid output. Valid outputs are: PASS, FAIL")
+3. Retries are bounded by `max_retries` per step
+4. If `max_retries` is exceeded, the loop aborts
+
+### Safety Rails
+
+- **Max iterations** (global): hard cap on total steps executed across the entire loop run
+- **Max retries** (per step): prevents any single step from looping forever — directly addresses Ralph's #1 bug
+
+---
+
+## Agent File Format
+
+Agent files are Markdown with YAML frontmatter. The frontmatter is the machine-parseable zone; everything below it is the prompt.
+
+### Specification
+
+```markdown
+---
+name: <string>           # Unique identifier, referenced by loop TOML
+description: <string>    # Human-readable description
+outputs:                 # Map of signal -> description (when to emit it)
+  SIGNAL_NAME: <string>  # Each entry is a valid output signal
+---
+
+<prompt body — sent to the agent CLI as instructions>
+```
+
+### Example
+
+```markdown
+---
+name: reviewer
+description: Reviews code changes for correctness and quality
+outputs:
+  PASS: The code meets all quality criteria and is ready to proceed.
+  FAIL: Changes are needed. Explain what must be fixed.
+---
+
+# Instructions
+
+You are a code reviewer. Review the changes made in the current working directory.
+
+Evaluate:
+- Correctness of the implementation
+- Adequate test coverage
+- Edge case handling
+- Code clarity and maintainability
+
+Provide detailed feedback on any issues found.
+```
+
+### Prompt Assembly
+
+When Smithers invokes an agent step, the agent receives exactly two things:
+
+1. **Its `.md` file prompt body** (everything below the frontmatter)
+2. **The final output of the previous step** (if any)
+
+Smithers auto-appends the output signal definitions from the frontmatter to the prompt, so the agent knows what signals it can emit. This makes the frontmatter the single source of truth for outputs — no duplication between the parseable section and the instructions.
+
+There is no scratchpad, memory injection, or context accumulation for v1. The filesystem is implicitly shared — agents can read and write project files as needed.
+
+---
+
+## Loop File Format
+
+Loop files are TOML. They define the state machine: which steps exist, what type each is, and how output signals map to transitions.
+
+### Specification
+
+```toml
+name = "<string>"             # Loop name
+entry = "<step_name>"         # First step to execute
+max_iterations = <integer>    # Global hard cap on total steps executed
+
+[steps.<step_name>]
+agent = "<path>"              # Path to agent .md file (relative to .smithers/)
+backend = "<string>"          # Backend to use (optional, falls back to config.toml default)
+max_retries = <integer>       # Max retries for this step
+
+[steps.<step_name>.transitions]
+<OUTPUT_SIGNAL> = "<next_step_name | LOOP_COMPLETE>"
+
+[steps.<step_name>]           # Hook step variant
+hook = "<path>"               # Path to hook script
+[steps.<step_name>.transitions]
+<OUTPUT_SIGNAL> = "<next_step_name | LOOP_COMPLETE>"
+```
+
+For hook steps, output signals are derived from exit codes:
+- Exit code 0 maps to the first transition key (conventionally `pass`)
+- Non-zero exit code maps to the second transition key (conventionally `fail`)
+
+### Example: TDD Workflow
+
+```toml
+name = "tdd-workflow"
+entry = "planner"
+max_iterations = 15
+
+[steps.planner]
+agent = "agents/planner.md"
+backend = "claude"
+max_retries = 3
+
+[steps.planner.transitions]
+complete = "developer"
+
+[steps.developer]
+agent = "agents/developer.md"
+backend = "claude"
+max_retries = 5
+
+[steps.developer.transitions]
+complete = "run-tests"
+
+[steps.run-tests]
+hook = "hooks/test.sh"
+
+[steps.run-tests.transitions]
+pass = "reviewer"
+fail = "developer"
+
+[steps.reviewer]
+agent = "agents/reviewer.md"
+backend = "claude"
+max_retries = 3
+
+[steps.reviewer.transitions]
+pass = "LOOP_COMPLETE"
+fail = "developer"
+```
+
+This defines the flow: planner -> developer -> run-tests -> reviewer, with the test hook bouncing back to the developer on failure, and the reviewer either approving (completing the loop) or sending back to the developer.
+
+---
+
+## Project Structure
+
+Smithers uses a `.smithers/` directory at the project root, similar to how `.git/` works.
+
+```
+.smithers/
+  config.toml              # Global defaults (default backend, max_iterations, etc.)
+  agents/                  # Agent definition files (checked in)
+    planner.md
+    developer.md
+    reviewer.md
+  loops/                   # Loop/workflow definitions (checked in)
+    tdd.toml
+    review.toml
+  hooks/                   # Hook scripts (checked in)
+    test.sh
+    lint.sh
+  features/                # Working area (GITIGNORED)
+    add-auth/
+      checkpoint.toml      # Smithers-managed checkpoint for resume
+      plan.md              # Agent-written working files
+      notes.md
+    fix-parsing-bug/
+      checkpoint.toml
+      investigation.md
+  .gitignore               # Contains: features/
+```
+
+### What Gets Checked In
+
+- `config.toml`, `agents/`, `loops/`, `hooks/` — these are the reusable building blocks of your workflows
+- `.gitignore` — ensures `features/` is never committed
+
+### What Gets Gitignored
+
+- `features/` — ephemeral working area for agent output, organized by feature name
+- Each feature gets its own subdirectory to avoid collisions
+- Agents are instructed to write temporary/working files to `.smithers/features/<feature-name>/`
+
+---
+
+## CLI Interface
+
+### Commands
+
+```
+smithers init                           # Scaffold .smithers/ with examples
+smithers run --loop <name> --feature <name>   # Run a loop
+smithers run --resume --feature <name>  # Resume from last checkpoint
+```
+
+### `smithers init`
+
+Creates the `.smithers/` directory with:
+- `config.toml` with sensible defaults
+- Example agent, loop, and hook files
+- `.gitignore` for `features/`
+
+### `smithers run`
+
+Runs a loop. Required flags:
+- `--loop <name>`: which loop definition to use (looks in `.smithers/loops/<name>.toml`)
+- `--feature <name>`: feature name, determines the working subdirectory in `.smithers/features/`
+
+Optional flags:
+- `--resume`: resume from the last checkpoint instead of starting fresh
+
+### Output
+
+For v1, Smithers streams backend output to the terminal in real-time. The user sees exactly what the agent CLI produces, as if running it directly.
+
+---
+
+## Pre-run Validation
+
+Smithers validates everything before invoking any backend. Errors are emitted as early as possible.
+
+Checks performed at `smithers run` time:
+
+1. **Config exists**: `.smithers/config.toml` is present and parseable
+2. **Loop exists**: the specified loop TOML file exists and parses correctly
+3. **Entry step exists**: the `entry` step is defined in the loop
+4. **Agent files parse**: all referenced agent `.md` files exist, have valid frontmatter, and define at least one output
+5. **Transitions are valid**: every transition in the loop references an output signal that exists in the corresponding agent's frontmatter
+6. **Hook scripts exist**: all referenced hook scripts exist and are executable
+7. **No dangling transitions**: every transition target is either `LOOP_COMPLETE` or a step defined in the loop
+8. **Unreachable steps**: warn if any defined steps are never referenced as a transition target (and aren't the entry step)
+9. **Backend available**: the backend CLI (e.g., `claude`) is installed and accessible in PATH
+
+If any check fails, Smithers prints a clear error message and exits before invoking anything.
+
+---
+
+## Persistence and Resume
+
+### Checkpoints
+
+After each step completes, Smithers writes a lightweight checkpoint to `.smithers/features/<feature-name>/checkpoint.toml`:
+
+```toml
+loop = "tdd"
+current_step = "run-tests"
+last_output = "pass"
+iteration = 7
+```
+
+This allows resuming a run from where it left off with `smithers run --resume --feature <name>`.
+
+### Independence
+
+Each run is independent by default. Smithers does not maintain cross-run state, history, or memories. The checkpoint file is the only persistence mechanism, and it's overwritten on each new run (unless `--resume` is used).
+
+---
+
+## Error Handling
+
+| Scenario | Behavior |
+|----------|----------|
+| Agent emits invalid output signal | Retry with "Invalid output. Valid outputs are: X, Y" injected. Up to `max_retries`, then abort. |
+| Hook script exits non-zero | Follow the `fail` transition as defined in the loop TOML. |
+| Backend CLI crashes | Treat as a failed iteration. Retry up to `max_retries`, then abort. |
+| Max iterations reached | Abort the loop with a clear message indicating the global limit was hit. |
+| Max retries reached on a step | Abort the loop with a clear message indicating which step exhausted retries. |
+| Pre-run validation fails | Print error(s) and exit before invoking any backend. |
+
+---
+
+## Backends
+
+### v1: Claude Code Only
+
+Smithers v1 supports Claude Code as the sole backend. The invocation uses `claude` CLI in print mode (`--print`), passing the assembled prompt.
+
+### Configuration
+
+Global default in `.smithers/config.toml`:
+
+```toml
+[backend]
+default = "claude"
+
+[backend.claude]
+command = "claude"
+args = ["--print"]
+```
+
+Per-step overrides are supported in loop TOML files via the `backend` field on each step.
+
+### Future Backends
+
+The backend interface should be designed as a Rust trait so that adding new backends (Gemini CLI, Codex, Amp, etc.) is a matter of implementing the trait without modifying core loop logic.
+
+---
+
+## v1 Scope
+
+### In Scope
+
+- State machine loop engine with agent and hook steps
+- Agent file format (Markdown + YAML frontmatter)
+- Loop file format (TOML)
+- Claude Code backend
+- Pre-run validation
+- Real-time output streaming
+- Checkpoint and resume
+- `smithers init` scaffolding
+- `cargo install` distribution
+- Single crate: `lib.rs` (public API) + `main.rs` (CLI)
+
+### Non-goals (Explicitly Out for v1)
+
+- Web UI or dashboard
+- Telegram or chat integrations
+- MCP server mode
+- Pub/sub event system
+- Memory or knowledge persistence across runs
+- Task tracking system
+- Concurrency control or lock files (users use git worktrees)
+- Multiple backend support (only Claude Code)
+- Config profiles
+- TUI or structured status display
+- Plugin or extension system
+
+---
+
+## Future Considerations
+
+These are ideas that may be explored after v1 is stable:
+
+- **Deterministic completion signaling**: replace magic strings with exit codes or structured output
+- **Additional backends**: Gemini CLI, Codex, Amp, Copilot, custom commands
+- **Prebuilt binaries**: GitHub Releases alongside `cargo install`
+- **Workspace split**: if the binary accumulates heavy dependencies, split into lib + CLI crates
+- **Configurable verbosity**: `--quiet` and `--verbose` flags for output control
+- **`smithers validate` command**: standalone validation without running
+- **Cost tracking**: parse backend output for token/cost data, enforce spend limits
+- **Stuck loop detection**: detect repeated identical outputs across iterations
