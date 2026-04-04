@@ -85,6 +85,8 @@ struct BackendDef {
 
 The `#[serde(flatten)]` on `backends` allows the TOML to use `[backend.claude]` sections naturally, while the `default` field lives at the `[backend]` level.
 
+**Caveat**: Because `#[serde(flatten)]` merges all remaining keys into `backends`, a backend named `"default"` would be silently swallowed by the `default` field. Validation must reject `"default"` as a backend name.
+
 ### 4.2 Agent
 
 Parsed from `.smithers/agents/<name>.md`.
@@ -124,9 +126,12 @@ enum Step {
 struct AgentStep {
     agent: PathBuf,
     backend: Option<String>,
+    #[serde(default = "default_max_retries")]
     max_retries: u32,
     transitions: HashMap<String, String>,
 }
+
+fn default_max_retries() -> u32 { 2 }
 
 #[derive(Deserialize)]
 struct HookStep {
@@ -135,7 +140,11 @@ struct HookStep {
 }
 ```
 
+`max_retries` defaults to 2 via `#[serde(default)]` so that agent steps without an explicit value still have bounded retries rather than failing to parse.
+
 The `Step` enum uses `#[serde(untagged)]` — serde distinguishes the variants by the presence of the `agent` or `hook` key. `HookStep.transitions` uses `IndexMap` because exit-code-to-signal mapping depends on declaration order.
+
+**Caveat**: `#[serde(untagged)]` produces poor error messages on malformed input. When deserialization fails, serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. A typo like `agnet = "..."` would produce an error about `hook` being missing. If this proves painful in practice, replace with a custom deserializer that inspects key presence directly.
 
 ### 4.4 Checkpoint
 
@@ -144,12 +153,16 @@ Written to and read from `.smithers/features/<feature>/checkpoint.toml`.
 ```rust
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
+    #[serde(rename = "loop")]
     loop_name: String,       // which loop was running
     current_step: String,    // step that just completed
+    #[serde(rename = "last_output")]
     last_signal: String,     // the signal that step produced
     iteration: u32,          // total steps executed so far
 }
 ```
+
+The struct fields use Rust-friendly names (`loop_name`, `last_signal`) but serialize to the TOML keys defined in the PRD (`loop`, `last_output`) via `#[serde(rename)]`.
 
 ---
 
@@ -178,8 +191,11 @@ struct ClaudeCodeBackend {
 1. Spawn the process via `tokio::process::Command` with the prompt passed on **stdin** (piped)
 2. Stream stdout line-by-line: write each line to the terminal **and** append to an internal buffer
 3. Wait for the process to exit
-4. On non-zero exit code, return `BackendError::ProcessFailed`
-5. On success, return the full buffered output
+4. If the process was killed by a signal (no exit code), return `BackendError::ProcessKilled`
+5. On non-zero exit code, return `BackendError::ProcessFailed`
+6. On success, return the full buffered output
+
+On Unix, `ExitStatus::code()` returns `None` when the process was killed by a signal (SIGKILL, SIGTERM, etc.). This case must be handled distinctly from a non-zero exit — it typically indicates an external kill, not a backend logic failure.
 
 #### Prompt delivery
 
@@ -207,6 +223,10 @@ Stderr from the backend is inherited (passed through to the terminal) so that th
 
 The engine is the core of Smithers. It is a sequential loop — no concurrency within a run.
 
+### LOOP_COMPLETE
+
+The PRD describes `LOOP_COMPLETE` as a magic string that agents emit directly in their output. This design refines that: `LOOP_COMPLETE` is a **transition target**, not a signal. Agents emit their declared signals (e.g., `PASS`), and the loop TOML maps those signals to `LOOP_COMPLETE` via the transitions table. This is more explicit — the agent doesn't need to know about loop control flow, and every completion path is visible in the loop definition. Signal parsing only accepts signals declared in the agent's `outputs` frontmatter.
+
 ### 6.1 Execution Algorithm
 
 ```
@@ -216,6 +236,9 @@ fn run(workflow, config, feature, resume) -> Result<()>:
 
     if resume:
         checkpoint = load checkpoint from features/<feature>/
+            ?? return Err(CheckpointNotFound)
+        if loop_name is provided and checkpoint.loop_name != loop_name:
+            return Err(CheckpointLoopMismatch)
         step = resolve next step from checkpoint.last_signal
         iteration = checkpoint.iteration
     else:
@@ -226,23 +249,34 @@ fn run(workflow, config, feature, resume) -> Result<()>:
 
     while iteration < workflow.max_iterations:
         iteration += 1
-        retries = 0
 
-        loop:  // retry loop
-            signal = match step.type:
-                Agent => run_agent_step(step, agents, last_output, backend_pool)
-                Hook  => run_hook_step(step, last_output)
+        match step.type:
+            Agent =>
+                retries = 0
+                loop:  // retry loop
+                    result = run_agent_step(step, agents, last_output, backend_pool)
+                    match result:
+                        Ok(sig) =>
+                            write_checkpoint(feature, workflow, step, sig, iteration)
+                            last_output = captured output
+                            break
+                        Err(InvalidSignal) if retries < step.max_retries =>
+                            retries += 1
+                            inject error context into prompt, retry
+                        Err(BackendError) if retries < step.max_retries =>
+                            retries += 1
+                            retry (no prompt injection — backend didn't run)
+                        Err(e) =>
+                            return Err(abort with context)
 
-            match signal:
-                Ok(sig) =>
-                    write_checkpoint(feature, workflow, step, sig, iteration)
-                    last_output = captured output
-                    break
-                Err(InvalidSignal) if retries < step.max_retries =>
-                    retries += 1
-                    inject error context into prompt, retry
-                Err(e) =>
-                    return Err(abort with context)
+            Hook =>
+                result = run_hook_step(step, last_output)
+                match result:
+                    Ok(sig) =>
+                        write_checkpoint(feature, workflow, step, sig, iteration)
+                        last_output = captured output
+                    Err(e) =>
+                        return Err(abort with context)
 
         next = step.transitions[signal]
         if next == "LOOP_COMPLETE":
@@ -251,6 +285,8 @@ fn run(workflow, config, feature, resume) -> Result<()>:
 
     return Err(MaxIterationsExceeded)
 ```
+
+The retry loop is agent-only. Hooks are deterministic and have no retry mechanism — a hook that fails follows its `fail` transition; if there is no matching transition, the loop aborts. Backend crashes (process exit, signal kill) are retried per the PRD, but without prompt injection since the backend never produced output to correct.
 
 ### 6.2 Agent Step Execution
 
@@ -284,7 +320,8 @@ This is generated from `Agent.outputs` and is the only way signals are communica
 2. If `last_output` is present, pipe it to the hook's **stdin**
 3. Stream stdout/stderr to the terminal (same tee approach as backends)
 4. Wait for exit
-5. Map exit code to signal:
+5. Map exit status to signal:
+   - Process killed by signal (no exit code) → abort with `HookError::ProcessKilled`
    - Exit 0 → first key in `transitions` (by insertion order)
    - Non-zero → second key in `transitions`
 6. Return the signal and captured stdout
@@ -350,7 +387,12 @@ The PRD specifies that exit code 0 maps to the first transition key and non-zero
 `HookStep.transitions` is deserialized into an `IndexMap<String, String>`, which preserves TOML key order. The mapping is:
 
 ```rust
-fn signal_from_exit_code(code: i32, transitions: &IndexMap<String, String>) -> Result<String> {
+fn signal_from_exit_status(
+    status: ExitStatus,
+    transitions: &IndexMap<String, String>,
+) -> Result<String> {
+    let code = status.code()
+        .ok_or(HookError::ProcessKilled)?;
     let keys: Vec<&String> = transitions.keys().collect();
     match (code, keys.len()) {
         (0, n) if n >= 1 => Ok(keys[0].clone()),
@@ -359,6 +401,8 @@ fn signal_from_exit_code(code: i32, transitions: &IndexMap<String, String>) -> R
     }
 }
 ```
+
+The function takes `ExitStatus` rather than a bare `i32` so the killed-by-signal case (`code()` returns `None`) is handled explicitly.
 
 **Convention**: hook transitions should be declared as `pass` first, `fail` second. Validation (Section 9) will warn if a hook step has fewer than two transitions.
 
@@ -383,6 +427,9 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 9 | Backend CLI is found in `PATH` | Error |
 | 10 | Hook steps have at least 2 transitions | Warning |
 | 11 | Steps unreachable from `entry` (not a transition target and not `entry`) | Warning |
+| 12 | No backend is named `"default"` (conflicts with `#[serde(flatten)]`) | Error |
+| 13 | On `--resume`: checkpoint file exists for the given feature | Error |
+| 14 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
 
 ### Implementation
 
@@ -407,30 +454,39 @@ Build an adjacency set from all transitions. Walk from `entry`, collecting visit
 
 ### Write Path
 
-After each step completes successfully, the engine writes `checkpoint.toml`:
+After each step completes successfully, the engine writes `checkpoint.toml` atomically:
 
 ```rust
 fn write_checkpoint(feature_dir: &Path, checkpoint: &Checkpoint) -> Result<()> {
     let content = toml::to_string(checkpoint)?;
-    let path = feature_dir.join("checkpoint.toml");
-    fs::write(&path, content)?;
+    let tmp_path = feature_dir.join("checkpoint.toml.tmp");
+    let final_path = feature_dir.join("checkpoint.toml");
+    fs::write(&tmp_path, content)?;
+    fs::rename(&tmp_path, &final_path)?;
     Ok(())
 }
 ```
 
-The write is atomic-ish: write to a temp file in the same directory, then rename. This prevents a partially written checkpoint if the process is killed mid-write.
+Write to a temp file in the same directory, then rename. Rename is atomic on POSIX filesystems, so a kill mid-write cannot produce a corrupt checkpoint.
+
+Note: if the engine successfully executes a step but is killed before the checkpoint write completes, the step will be re-executed on resume. This is at-least-once execution — acceptable because agents operate on the filesystem and can observe prior work.
 
 ### Read Path (Resume)
 
 When `--resume` is used:
 
 1. Load `checkpoint.toml` from `.smithers/features/<feature>/`
+   - If the file does not exist, return `SmithersError::CheckpointNotFound` with a message naming the feature
 2. Validate that `checkpoint.loop_name` matches the `--loop` argument (if provided)
-3. Resolve the next step by looking up `checkpoint.last_signal` in the transitions of `checkpoint.current_step`
-4. Set `iteration = checkpoint.iteration`
-5. Enter the engine loop at the resolved next step
+3. Validate that `checkpoint.current_step` exists in the current loop definition
+4. Resolve the next step by looking up `checkpoint.last_signal` in the transitions of `checkpoint.current_step`
+   - If the transition target is a step that no longer exists in the loop, return `SmithersError::CheckpointStale`
+5. Set `iteration = checkpoint.iteration`
+6. Enter the engine loop at the resolved next step
 
 If the checkpoint indicates the last step produced a signal that maps to `LOOP_COMPLETE`, the run exits immediately — it was already finished.
+
+These checks catch the case where the loop TOML was edited between runs — a checkpoint referencing a deleted step produces a clear error instead of a panic.
 
 ### Fresh Run
 
@@ -451,8 +507,8 @@ enum Cli {
     /// Run a workflow loop
     Run {
         /// Loop definition name (looks in .smithers/loops/<name>.toml)
-        #[arg(long)]
-        loop_name: String,
+        #[arg(long = "loop")]
+        loop_name: Option<String>,
         /// Feature name (working directory: .smithers/features/<name>/)
         #[arg(long)]
         feature: String,
@@ -463,7 +519,9 @@ enum Cli {
 }
 ```
 
-Note: the field is `loop_name` internally but the CLI flag is `--loop` (configured via `#[arg(long = "loop")]`).
+Notes:
+- `loop_name` is `Option<String>` because `--resume` can infer the loop from the checkpoint. If neither `--loop` nor `--resume` is provided, emit an error.
+- `#[arg(long = "loop")]` is required — without the explicit rename, clap would derive the flag as `--loop-name`.
 
 ### `smithers init`
 
@@ -481,9 +539,9 @@ If `.smithers/` already exists, exit with an error — don't silently overwrite.
 | Code | Meaning |
 |------|---------|
 | 0 | Loop completed successfully (`LOOP_COMPLETE` reached) |
-| 1 | Pre-run validation failed |
+| 1 | Pre-run validation failed (includes missing config, checkpoint-not-found on resume, stale checkpoint) |
 | 2 | Loop aborted (max iterations or max retries exceeded) |
-| 3 | Runtime error (backend crash, I/O failure, etc.) |
+| 3 | Runtime error (backend crash, I/O failure, `.smithers/` not found, etc.) |
 
 Distinct exit codes let callers (scripts, CI) handle each case differently.
 
@@ -507,15 +565,22 @@ fn parse_agent(content: &str) -> Result<Agent, AgentParseError> {
     if !content.starts_with("---") {
         return Err(AgentParseError::MissingFrontmatter);
     }
-    let after_first = &content[3..].trim_start_matches('\n');
-    let end = after_first.find("\n---")
+    // Skip the opening "---" and its trailing newline(s)
+    let after_first = content[3..].trim_start_matches(['\n', '\r']);
+    // Find the closing delimiter: must be "---" on its own line
+    let end = after_first.find("\n---\n")
+        .or_else(|| after_first.find("\n---\r\n"))
         .ok_or(AgentParseError::MissingFrontmatter)?;
     let yaml = &after_first[..end];
     let frontmatter: AgentFrontmatter = serde_yaml::from_str(yaml)?;
-    let body = after_first[end + 4..].trim_start().to_string();
+    // Body starts after the closing "---\n"
+    let delim_len = if after_first[end..].starts_with("\n---\r\n") { 6 } else { 5 };
+    let body = after_first[end + delim_len..].trim_start().to_string();
     // ...
 }
 ```
+
+The closing delimiter match uses `"\n---\n"` (not just `"\n---"`) to avoid false matches on lines like `----` or `---foo`. Both `\n` and `\r\n` line endings are handled for cross-platform compatibility.
 
 No external markdown-frontmatter crate is needed — the format is simple enough to parse directly, and it avoids pulling in a markdown parser as a dependency.
 
@@ -546,6 +611,15 @@ enum SmithersError {
 
     #[error("backend error: {0}")]
     Backend(#[from] BackendError),
+
+    #[error("no .smithers/ directory found (run `smithers init` to create one)")]
+    SmithersDirNotFound,
+
+    #[error("no checkpoint found for feature '{feature}' — cannot resume a run that never started")]
+    CheckpointNotFound { feature: String },
+
+    #[error("checkpoint references step '{step}' which no longer exists in the loop (was the loop TOML edited between runs?)")]
+    CheckpointStale { step: String },
 
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
@@ -590,6 +664,8 @@ This section shows the complete prompt that an agent backend receives, assembled
 ```
 
 The engine owns prompt assembly. Agents are never responsible for knowing how to format their own signal output — the engine injects that knowledge.
+
+**Note on `last_output` size**: The previous step's output is included in full. A step that produces very large output (e.g., a verbose test suite) could consume a significant portion of the backend's context window. For v1 this is accepted — the user controls output volume through their agents and hooks. A future version may introduce truncation or a configurable size cap.
 
 ---
 
@@ -780,6 +856,23 @@ $ smithers run --loop tdd --feature add-auth
 ### `.smithers/` Directory Discovery
 
 Smithers looks for `.smithers/` starting from the current working directory and walking up parent directories (like `git` finds `.git/`). This allows running `smithers` from any subdirectory of a project.
+
+```rust
+fn find_smithers_dir() -> Result<PathBuf, SmithersError> {
+    let mut dir = std::env::current_dir()?;
+    loop {
+        let candidate = dir.join(".smithers");
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+        if !dir.pop() {
+            return Err(SmithersError::SmithersDirNotFound);
+        }
+    }
+}
+```
+
+The walk stops at the filesystem root. If no `.smithers/` is found, the error message should tell the user to run `smithers init`.
 
 ---
 
