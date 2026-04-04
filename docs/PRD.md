@@ -2,19 +2,21 @@
 
 ## Overview
 
-Smithers is a lightweight, Rust-based orchestrator that runs AI agent CLIs in structured loops. It replaces [ralph-orchestrator](https://github.com/mikeyobrien/ralph-orchestrator), which accumulated significant complexity (web UI, Telegram bot, MCP server, 9 Rust crates, pub/sub event system) while its core loop remained buggy and unreliable.
+Smithers is a lightweight, Rust-based orchestrator that runs AI agent CLIs in structured loops.
+
+Existing orchestrators — such as [ralph-orchestrator](https://github.com/mikeyobrien/ralph-orchestrator), [loopgpt](https://github.com/farizrahman4u/loopgpt), and [agent-loop](https://github.com/ngaut/agent-loop) — pioneered the idea of putting AI agents into iterative dev loops. However, they tend to share a common trajectory: starting simple, then accumulating integrations and abstractions (web dashboards, chat bots, event systems, plugin frameworks) before the core loop is truly reliable. Smithers takes a different approach.
 
 ### North Star
 
 **Simple and robust first.** Smithers does one thing well: run a reliable state-machine loop over agent CLIs with deterministic hooks. No extra integrations, no abstractions beyond what the core loop requires. Higher-level features are added only after the foundation is battle-tested.
 
-### Why Not Ralph
+### Design Principles
 
-- **Buggy core loop**: stuck loops calling the same persona repeatedly, backend invocation failures, broken config path resolution
-- **No separation of concerns**: persona definitions and loop definitions tangled in one YAML file, making personas non-reusable
-- **Unpredictable behavior**: random worktree creation, temp file locations changing between versions (.agent -> .ralph/agent -> .ralph)
-- **Feature creep**: web dashboard, Telegram integration, MCP server mode, wave correlation system — all built before the loop worked reliably
-- **Poor documentation**: minimal docs that don't reflect frequent breaking changes
+- **Separation of concerns**: agent definitions (what to do) are decoupled from loop definitions (how to orchestrate), making agents reusable across workflows
+- **Fail fast**: validate the entire state machine before invoking any backend — no surprises mid-run
+- **Predictable behavior**: no implicit side effects, no magic. Smithers does exactly what the config says
+- **Minimal surface area**: ship the core loop, nothing else. Integrations come after the foundation is solid
+- **Clear file conventions**: checked-in config vs. gitignored working state, with a well-defined directory structure
 
 ---
 
@@ -86,7 +88,7 @@ When a step fails (invalid output, hook failure, backend crash):
 ### Safety Rails
 
 - **Max iterations** (global): hard cap on total steps executed across the entire loop run
-- **Max retries** (per step): prevents any single step from looping forever — directly addresses Ralph's #1 bug
+- **Max retries** (per step): prevents any single step from looping forever — a common failure mode in existing orchestrators
 
 ---
 
