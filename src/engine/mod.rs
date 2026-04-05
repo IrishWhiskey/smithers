@@ -1,3 +1,4 @@
+pub mod format_line;
 mod hook_signal;
 mod parse_signal;
 mod prompt;

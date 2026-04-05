@@ -310,7 +310,7 @@ async fn execute_hook_step(
     drop(stdin);
 
     let stdout = child.stdout.take().expect("stdout was piped");
-    let stdout_buf = tee_stdout(stdout).await?;
+    let stdout_buf = tee_stdout(stdout, None).await?;
 
     let status = child.wait().await?;
 

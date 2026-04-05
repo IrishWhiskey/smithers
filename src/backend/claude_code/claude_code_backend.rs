@@ -105,7 +105,7 @@ impl Backend for ClaudeCodeBackend {
         let stdout = child.stdout.take().expect("stdout was piped");
 
         let buffer = if streaming {
-            tee_stdout(stdout).await?
+            tee_stdout(stdout, Some(format)).await?
         } else {
             let mut reader = BufReader::new(stdout);
             let mut buf = String::new();
