@@ -45,20 +45,26 @@ Smithers is a lightweight, Rust-based CLI orchestrator that runs AI agent CLIs i
 src/
   main.rs           # CLI entry point (clap)
   lib.rs            # Public API re-exports
-  config.rs         # .smithers/config.toml parsing
-  agent.rs          # Agent .md file parsing (YAML frontmatter + prompt body)
-  workflow.rs       # Loop .toml file parsing (not loop.rs — `loop` is a keyword)
-  engine.rs         # State machine executor
-  backend.rs        # Backend trait + Claude Code implementation
-  validation.rs     # Pre-run validation (fail fast)
-  checkpoint.rs     # Checkpoint read/write for resume
-  init.rs           # `smithers init` scaffolding
-  error.rs          # Error types (thiserror)
+  config/           # .smithers/config.toml parsing
+  agent/            # Agent .md file parsing (YAML frontmatter + prompt body)
+  workflow/         # Loop .toml file parsing (not loop/ — `loop` is a keyword)
+  engine/           # State machine executor
+  backend/          # Backend trait + Claude Code implementation
+  validation/       # Pre-run validation (fail fast)
+  checkpoint/       # Checkpoint read/write for resume
+  init/             # `smithers init` scaffolding
+  error/            # Error types (thiserror)
 ```
+
+### File Organization
+
+Each module is a **directory** (not a single `.rs` file). Within a module, **each public function, struct, enum, and trait gets its own file**. This keeps files small and minimizes merge conflicts when multiple contributors or agents work concurrently.
+
+Each module's `mod.rs` re-exports public items from its sibling files so external consumers use `crate::engine::run(...)` rather than `crate::engine::run::run(...)`.
 
 ## Gotchas
 
-- **`loop` is a Rust keyword**: The loop/workflow module is `workflow.rs`, not `loop.rs`.
+- **`loop` is a Rust keyword**: The loop/workflow module is `workflow/`, not `loop/`.
 - **`#[serde(untagged)]` on `Step` enum**: Serde distinguishes agent vs hook steps by presence of `agent` or `hook` key — field ordering matters.
 - **`#[serde(flatten)]` on `BackendConfig`**: Allows `[backend.claude]` sections in TOML while `default` lives at the `[backend]` level.
 - **IndexMap for hook transitions**: Hook exit-code-to-signal mapping depends on TOML key declaration order. Use `IndexMap`, not `HashMap`.

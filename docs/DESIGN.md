@@ -22,18 +22,46 @@ smithers/
   src/
     main.rs           # CLI entry point
     lib.rs            # Public API re-exports
-    config.rs         # config.toml parsing
-    agent.rs          # Agent .md file parsing
-    workflow.rs       # Loop .toml file parsing
-    engine.rs         # State machine executor
-    backend.rs        # Backend trait + Claude Code impl
-    validation.rs     # Pre-run validation
-    checkpoint.rs     # Checkpoint read/write
-    init.rs           # `smithers init` scaffolding
-    error.rs          # Error types
+    config/           # config.toml parsing
+    agent/            # Agent .md file parsing
+    workflow/         # Loop .toml file parsing
+    engine/           # State machine executor
+    backend/          # Backend trait + Claude Code impl
+    validation/       # Pre-run validation
+    checkpoint/       # Checkpoint read/write
+    init/             # `smithers init` scaffolding
+    error/            # Error types
 ```
 
-The module is named `workflow.rs` (not `loop.rs`) because `loop` is a Rust keyword.
+### File Organization Convention
+
+Each module is a directory (not a single `.rs` file). Within a module directory, **each public function, struct, enum, and trait gets its own file**. This keeps individual files small and minimizes merge conflicts when multiple contributors (or AI agents) work on the same module concurrently.
+
+```
+src/engine/
+  mod.rs              # Re-exports and private helpers
+  run.rs              # Main engine loop
+  parse_signal.rs     # Signal parsing (last-match)
+  prompt.rs           # Prompt assembly
+  ...
+
+src/backend/
+  mod.rs              # Re-exports
+  trait.rs            # Backend trait definition
+  claude_code.rs      # Claude Code implementation
+  ...
+
+src/error/
+  mod.rs              # Re-exports
+  smithers.rs         # SmithersError enum
+  backend.rs          # BackendError enum
+  hook.rs             # HookError enum
+  ...
+```
+
+Each `mod.rs` re-exports the public items from its sibling files so that external consumers use `crate::engine::run(...)` rather than `crate::engine::run::run(...)`.
+
+The module is named `workflow/` (not `loop/`) because `loop` is a Rust keyword.
 
 ### Why a single crate
 
@@ -827,12 +855,12 @@ features/
 
 | Module | What's Tested |
 |--------|---------------|
-| `agent.rs` | Frontmatter parsing, missing fields, malformed YAML, prompt body extraction |
-| `workflow.rs` | TOML parsing, step variant detection (agent vs hook), transition deserialization |
-| `config.rs` | Config parsing, backend resolution, missing defaults |
-| `validation.rs` | Each validation check in isolation using constructed test data |
-| `engine.rs` | Signal parsing (last-match, no-match, exact-line-match) |
-| `checkpoint.rs` | Round-trip serialize/deserialize, resume resolution |
+| `agent/` | Frontmatter parsing, missing fields, malformed YAML, prompt body extraction |
+| `workflow/` | TOML parsing, step variant detection (agent vs hook), transition deserialization |
+| `config/` | Config parsing, backend resolution, missing defaults |
+| `validation/` | Each validation check in isolation using constructed test data |
+| `engine/` | Signal parsing (last-match, no-match, exact-line-match) |
+| `checkpoint/` | Round-trip serialize/deserialize, resume resolution |
 
 ### Integration Tests
 
@@ -978,4 +1006,4 @@ These are not part of v1 but the design accommodates them without refactoring:
 - **`smithers validate` command**: Call `validation::validate()` and exit. The validation module is already decoupled from the engine.
 - **Structured signal output**: Change `parse_signal()` to look for JSON or exit codes instead of magic strings. The engine calls one function — swap the implementation.
 - **Cost tracking**: Wrap the `Backend` trait in a decorator that parses token/cost data from output. The engine doesn't need to change.
-- **Stuck loop detection**: Track the last N `(step, signal)` pairs in the engine loop. If they cycle, abort. Contained entirely within `engine.rs`.
+- **Stuck loop detection**: Track the last N `(step, signal)` pairs in the engine loop. If they cycle, abort. Contained entirely within the `engine/` module.
