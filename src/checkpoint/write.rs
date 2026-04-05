@@ -26,6 +26,7 @@ mod tests {
             current_step: "run-tests".into(),
             last_output: "pass".into(),
             iteration: 7,
+            prompt: "Add OAuth login".into(),
         }
     }
 

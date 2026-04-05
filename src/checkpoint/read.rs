@@ -50,6 +50,7 @@ loop = "tdd"
 current_step = "run-tests"
 last_output = "pass"
 iteration = 7
+prompt = "Add OAuth login"
 "#,
         )
         .unwrap();
@@ -59,6 +60,7 @@ iteration = 7
         assert_eq!(checkpoint.current_step, "run-tests");
         assert_eq!(checkpoint.last_output, "pass");
         assert_eq!(checkpoint.iteration, 7);
+        assert_eq!(checkpoint.prompt, "Add OAuth login");
     }
 
     #[test]
@@ -69,6 +71,7 @@ iteration = 7
             current_step: "lint".into(),
             last_output: "clean".into(),
             iteration: 3,
+            prompt: "Fix the login bug".into(),
         };
 
         write_checkpoint(dir.path(), &original).unwrap();

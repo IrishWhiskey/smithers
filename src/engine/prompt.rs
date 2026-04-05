@@ -3,16 +3,22 @@ use crate::agent::Agent;
 /// Assembles the full prompt sent to a backend for an agent step.
 ///
 /// The prompt is built in this order:
-/// 1. Agent prompt body
-/// 2. Previous step output (if present and non-empty)
-/// 3. Output signal definitions (always)
-/// 4. Retry context (if present)
+/// 1. Agent prompt body (system prompt — defines agent role and behavior)
+/// 2. Task prompt (the user's --prompt — defines what needs to be done)
+/// 3. Previous step output (if present and non-empty)
+/// 4. Output signal definitions (always)
+/// 5. Retry context (if present)
 pub fn assemble_prompt(
     agent: &Agent,
+    task_prompt: &str,
     last_output: Option<&str>,
     retry_context: Option<&str>,
 ) -> String {
     let mut prompt = agent.prompt_body.clone();
+
+    // Task prompt — the user's actual request.
+    prompt.push_str("\n\n## Task\n\n");
+    prompt.push_str(task_prompt);
 
     // Previous step output — only if Some and non-empty.
     if let Some(output) = last_output {
@@ -68,9 +74,11 @@ mod tests {
     #[test]
     fn no_previous_output_no_retry() {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
-        let result = assemble_prompt(&agent, None, None);
+        let result = assemble_prompt(&agent, "Fix the login bug", None, None);
 
         assert!(result.starts_with("You are a code reviewer."));
+        assert!(result.contains("## Task"));
+        assert!(result.contains("Fix the login bug"));
         assert!(!result.contains("## Previous Step Output"));
         assert!(result.contains("## Output Signals"));
         assert!(!result.contains("## Retry Required"));
@@ -81,7 +89,7 @@ mod tests {
     #[test]
     fn with_previous_output() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
-        let result = assemble_prompt(&agent, Some("All tests passed"), None);
+        let result = assemble_prompt(&agent, "Fix the login bug", Some("All tests passed"), None);
 
         assert!(result.contains("## Previous Step Output"));
         assert!(result.contains("All tests passed"));
@@ -90,7 +98,7 @@ mod tests {
     #[test]
     fn empty_previous_output_omitted() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
-        let result = assemble_prompt(&agent, Some(""), None);
+        let result = assemble_prompt(&agent, "Fix the login bug", Some(""), None);
 
         assert!(!result.contains("## Previous Step Output"));
     }
@@ -100,6 +108,7 @@ mod tests {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
         let result = assemble_prompt(
             &agent,
+            "Fix the login bug",
             None,
             Some("Your previous response did not contain a valid output signal."),
         );
@@ -120,7 +129,7 @@ mod tests {
             ("BETA", "Second"),
             ("GAMMA", "Third"),
         ]);
-        let result = assemble_prompt(&agent, None, None);
+        let result = assemble_prompt(&agent, "Fix the login bug", None, None);
 
         let alpha_pos = result.find("- ALPHA:").unwrap();
         let beta_pos = result.find("- BETA:").unwrap();
@@ -134,16 +143,19 @@ mod tests {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
         let result = assemble_prompt(
             &agent,
+            "Fix the login bug",
             Some("previous output here"),
             Some("Your previous response did not contain a valid output signal."),
         );
 
         let body_pos = result.find("You are a code reviewer.").unwrap();
+        let task_pos = result.find("## Task").unwrap();
         let prev_pos = result.find("## Previous Step Output").unwrap();
         let signals_pos = result.find("## Output Signals").unwrap();
         let retry_pos = result.find("## Retry Required").unwrap();
 
-        assert!(body_pos < prev_pos);
+        assert!(body_pos < task_pos);
+        assert!(task_pos < prev_pos);
         assert!(prev_pos < signals_pos);
         assert!(signals_pos < retry_pos);
     }

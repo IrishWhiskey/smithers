@@ -61,7 +61,7 @@ struct Agent {
     name: String,
     description: String,
     outputs: IndexMap<String, String>,  // signal name -> description
-    prompt_body: String,                // everything below the frontmatter
+    prompt_body: String,                // system prompt: everything below the frontmatter
 }
 ```
 
@@ -131,7 +131,10 @@ struct Checkpoint {
     #[serde(rename = "last_output")]
     last_signal: String,     // the signal that step produced
     iteration: u32,          // total steps executed so far
+    prompt: String,          // the user's task prompt (--prompt flag)
 }
 ```
 
 The struct fields use Rust-friendly names (`loop_name`, `last_signal`) but serialize to the TOML keys defined in the PRD (`loop`, `last_output`) via `#[serde(rename)]`.
+
+The `prompt` field stores the user's task prompt so that `--resume` can continue with the same task. On resume, the checkpoint's prompt is used unless `--prompt` is explicitly provided (same override pattern as `--loop`).

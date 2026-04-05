@@ -7,4 +7,5 @@ pub struct Checkpoint {
     pub current_step: String,
     pub last_output: String,
     pub iteration: u32,
+    pub prompt: String,
 }

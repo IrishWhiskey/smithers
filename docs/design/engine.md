@@ -11,7 +11,7 @@ The PRD describes `LOOP_COMPLETE` as a magic string that agents emit directly in
 ## Execution Algorithm
 
 ```
-fn run(workflow, config, feature, resume) -> Result<()>:
+fn run(workflow, config, feature, prompt, resume) -> Result<()>:
     install SIGINT handler (see Graceful Shutdown below)
     agents = load all agent files referenced by workflow
     backend_pool = resolve backends for each agent step
@@ -86,7 +86,8 @@ The retry loop is agent-only. Hooks are deterministic and have no retry mechanis
 ## Agent Step Execution
 
 1. **Assemble the prompt**:
-   - Start with the agent's `prompt_body`
+   - Start with the agent's `prompt_body` (system prompt — defines agent role and behavior)
+   - Append the user's task prompt under a `## Task` header (the `--prompt` flag value)
    - If `last_output` is `Some(text)` **and** `text` is non-empty, append it under a `## Previous Step Output` header. If `last_output` is `None` or empty, omit this section entirely (don't append an empty header)
    - Append the output signal definitions from frontmatter (auto-generated section)
    - If this is a retry, append the retry context (what went wrong)

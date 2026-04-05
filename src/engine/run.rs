@@ -31,6 +31,7 @@ pub async fn run(
     config: &Config,
     smithers_dir: &Path,
     feature: &str,
+    prompt: &str,
     checkpoint: Option<Checkpoint>,
 ) -> Result<(), SmithersError> {
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -44,6 +45,7 @@ pub async fn run(
         config,
         smithers_dir,
         feature,
+        prompt,
         checkpoint,
         shutdown,
     )
@@ -55,6 +57,7 @@ async fn run_loop(
     config: &Config,
     smithers_dir: &Path,
     feature: &str,
+    prompt: &str,
     checkpoint: Option<Checkpoint>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), SmithersError> {
@@ -148,6 +151,7 @@ async fn run_loop(
                     &backends[backend_name],
                     max_retries,
                     &current_step_name,
+                    prompt,
                     last_output.as_deref(),
                     &shutdown,
                 )
@@ -188,6 +192,7 @@ async fn run_loop(
                 current_step: current_step_name.clone(),
                 last_output: signal,
                 iteration,
+                prompt: prompt.to_string(),
             },
         )?;
         last_output = Some(step_output);
@@ -215,6 +220,7 @@ async fn execute_agent_step(
     backend_instance: &(Box<dyn Backend>, OutputFormat, bool),
     max_retries: u32,
     step_name: &str,
+    task_prompt: &str,
     last_output: Option<&str>,
     shutdown: &AtomicBool,
 ) -> Result<(String, String), SmithersError> {
@@ -224,7 +230,7 @@ async fn execute_agent_step(
     let mut retry_context: Option<String> = None;
 
     loop {
-        let prompt = assemble_prompt(agent, last_output, retry_context.as_deref());
+        let prompt = assemble_prompt(agent, task_prompt, last_output, retry_context.as_deref());
         let result = backend.invoke(&prompt, *format, *streaming).await;
 
         if shutdown.load(Ordering::SeqCst) {
@@ -424,7 +430,16 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -432,6 +447,7 @@ mod tests {
         assert_eq!(cp.current_step, "code");
         assert_eq!(cp.last_output, "PASS");
         assert_eq!(cp.iteration, 1);
+        assert_eq!(cp.prompt, "Fix the bug");
     }
 
     // ── Max iterations exceeded ─────────────────────────────────────
@@ -456,7 +472,16 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(
             matches!(result, Err(SmithersError::MaxIterations { max: 2 })),
             "expected MaxIterations, got: {result:?}"
@@ -512,7 +537,16 @@ mod tests {
             3,
         );
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
     }
 
@@ -565,7 +599,16 @@ mod tests {
             3,
         );
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
     }
 
@@ -598,7 +641,16 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 1);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(
             matches!(
                 result,
@@ -636,7 +688,16 @@ mod tests {
         // Config with a dummy backend (unused — no agent steps).
         let config = make_config("/bin/true", vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -666,7 +727,16 @@ mod tests {
         );
         let config = make_config("/bin/true", vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(
             result.is_ok(),
             "expected Ok via FAIL→LOOP_COMPLETE, got: {result:?}"
@@ -724,7 +794,16 @@ mod tests {
         );
         let config = make_config(backend_script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let received = fs::read_to_string(&received_file).unwrap();
@@ -761,7 +840,16 @@ mod tests {
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
         let shutdown = Arc::new(AtomicBool::new(true));
-        let result = run_loop(&workflow, &config, sd, "feat", None, shutdown).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            shutdown,
+        )
+        .await;
         assert!(
             matches!(result, Err(SmithersError::Interrupted)),
             "expected Interrupted, got: {result:?}"
@@ -793,6 +881,7 @@ mod tests {
                 current_step: "step_a".to_string(),
                 last_output: "PASS".to_string(),
                 iteration: 1,
+                prompt: "Fix the bug".to_string(),
             },
         )
         .unwrap();
@@ -820,7 +909,16 @@ mod tests {
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
         let cp = read_checkpoint(&feature_dir).unwrap();
-        let result = run_loop(&workflow, &config, sd, "feat", Some(cp), no_shutdown()).await;
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            Some(cp),
+            no_shutdown(),
+        )
+        .await;
         assert!(result.is_ok(), "expected Ok on resume, got: {result:?}");
 
         // Checkpoint should now reflect step_b completing at iteration 2.

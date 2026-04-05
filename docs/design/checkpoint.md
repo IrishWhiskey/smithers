@@ -32,13 +32,16 @@ When `--resume` is used:
 4. Resolve the next step by looking up `checkpoint.last_signal` in the transitions of `checkpoint.current_step`
    - If the transition target is a step that no longer exists in the loop, return `SmithersError::CheckpointStale`
 5. Set `iteration = checkpoint.iteration`
-6. Enter the engine loop at the resolved next step
+6. Resolve `prompt` from checkpoint (unless `--prompt` is provided, which overrides)
+7. Enter the engine loop at the resolved next step
 
 If the checkpoint indicates the last step produced a signal that maps to `LOOP_COMPLETE`, the run exits immediately — it was already finished.
 
 These checks catch the case where the loop TOML was edited between runs — a checkpoint referencing a deleted step produces a clear error instead of a panic.
 
 **Note on `last_output`**: The checkpoint does not store the previous step's captured output — only the signal name. On resume, the first step runs with `last_output = None`. This is a deliberate trade-off: storing full output would make checkpoints arbitrarily large (a verbose test suite could produce megabytes). Agents that need context from prior steps should read from the filesystem rather than depending on `last_output`.
+
+**Note on `prompt`**: The checkpoint stores the task prompt so that `--resume` can continue with the same task without requiring the user to re-specify `--prompt`. If `--prompt` is provided alongside `--resume`, the flag value takes precedence (same pattern as `--loop`).
 
 ---
 

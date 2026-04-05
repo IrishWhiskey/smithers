@@ -955,6 +955,7 @@ mod tests {
             current_step: "code".into(),
             last_output: "done".into(),
             iteration: 1,
+            prompt: "Fix the bug".into(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));
@@ -976,6 +977,7 @@ mod tests {
             current_step: "deleted_step".into(),
             last_output: "done".into(),
             iteration: 1,
+            prompt: "Fix the bug".into(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));
@@ -996,6 +998,7 @@ mod tests {
             current_step: "code".into(),
             last_output: "done".into(),
             iteration: 1,
+            prompt: "Fix the bug".into(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));

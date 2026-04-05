@@ -20,6 +20,9 @@ enum Cli {
         /// Feature name (working directory: .smithers/features/<name>/)
         #[arg(long)]
         feature: String,
+        /// Task prompt describing what needs to be done
+        #[arg(long)]
+        prompt: Option<String>,
         /// Resume from last checkpoint
         #[arg(long, default_value_t = false)]
         resume: bool,
@@ -54,13 +57,19 @@ async fn main() {
         Cli::Run {
             loop_name,
             feature,
+            prompt,
             resume,
-        } => execute_run(loop_name, feature, resume).await,
+        } => execute_run(loop_name, feature, prompt, resume).await,
     };
     std::process::exit(code);
 }
 
-async fn execute_run(loop_name: Option<String>, feature: String, resume: bool) -> i32 {
+async fn execute_run(
+    loop_name: Option<String>,
+    feature: String,
+    prompt: Option<String>,
+    resume: bool,
+) -> i32 {
     // Find .smithers/ directory.
     let smithers_dir = match find_smithers_dir() {
         Ok(dir) => dir,
@@ -103,6 +112,16 @@ async fn execute_run(loop_name: Option<String>, feature: String, resume: bool) -
         }
     };
 
+    // Resolve prompt: --prompt flag takes precedence, otherwise infer from checkpoint.
+    let resolved_prompt = match (&prompt, &checkpoint) {
+        (Some(p), _) => p.clone(),
+        (None, Some(cp)) => cp.prompt.clone(),
+        (None, None) => {
+            eprintln!("error: --prompt is required unless --resume is set");
+            return 1;
+        }
+    };
+
     // Load workflow TOML.
     let workflow_path = smithers_dir
         .join("loops")
@@ -125,7 +144,16 @@ async fn execute_run(loop_name: Option<String>, feature: String, resume: bool) -
     }
 
     // Run engine loop.
-    match engine::run(&workflow, &config, &smithers_dir, &feature, checkpoint).await {
+    match engine::run(
+        &workflow,
+        &config,
+        &smithers_dir,
+        &feature,
+        &resolved_prompt,
+        checkpoint,
+    )
+    .await
+    {
         Ok(()) => 0,
         Err(e) => {
             let code = match &e {
@@ -144,17 +172,27 @@ mod tests {
 
     #[test]
     fn parse_run_with_loop_and_feature() {
-        let cli =
-            Cli::try_parse_from(["smithers", "run", "--loop", "tdd", "--feature", "add-login"])
-                .unwrap();
+        let cli = Cli::try_parse_from([
+            "smithers",
+            "run",
+            "--loop",
+            "tdd",
+            "--feature",
+            "add-login",
+            "--prompt",
+            "Add OAuth login",
+        ])
+        .unwrap();
         match cli {
             Cli::Run {
                 loop_name,
                 feature,
+                prompt,
                 resume,
             } => {
                 assert_eq!(loop_name, Some("tdd".to_string()));
                 assert_eq!(feature, "add-login");
+                assert_eq!(prompt, Some("Add OAuth login".to_string()));
                 assert!(!resume);
             }
             _ => panic!("expected Run"),
@@ -170,6 +208,8 @@ mod tests {
             "tdd",
             "--feature",
             "add-login",
+            "--prompt",
+            "Add OAuth login",
             "--resume",
         ])
         .unwrap();
@@ -177,10 +217,12 @@ mod tests {
             Cli::Run {
                 loop_name,
                 feature,
+                prompt,
                 resume,
             } => {
                 assert_eq!(loop_name, Some("tdd".to_string()));
                 assert_eq!(feature, "add-login");
+                assert_eq!(prompt, Some("Add OAuth login".to_string()));
                 assert!(resume);
             }
             _ => panic!("expected Run"),
@@ -195,17 +237,19 @@ mod tests {
 
     #[test]
     fn parse_run_neither_loop_nor_resume_accepted_by_clap() {
-        // Clap can't express the "at least one of --loop or --resume" constraint,
-        // so this parses successfully. The manual error is emitted in execute_run().
+        // Clap can't express the "at least one of --loop/--prompt or --resume" constraint,
+        // so this parses successfully. The manual errors are emitted in execute_run().
         let cli = Cli::try_parse_from(["smithers", "run", "--feature", "add-login"]).unwrap();
         match cli {
             Cli::Run {
                 loop_name,
                 feature,
+                prompt,
                 resume,
             } => {
                 assert_eq!(loop_name, None);
                 assert_eq!(feature, "add-login");
+                assert_eq!(prompt, None);
                 assert!(!resume);
             }
             _ => panic!("expected Run"),
@@ -220,10 +264,12 @@ mod tests {
             Cli::Run {
                 loop_name,
                 feature,
+                prompt,
                 resume,
             } => {
                 assert_eq!(loop_name, None);
                 assert_eq!(feature, "add-login");
+                assert_eq!(prompt, None);
                 assert!(resume);
             }
             _ => panic!("expected Run"),

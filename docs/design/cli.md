@@ -16,6 +16,9 @@ enum Cli {
         /// Feature name (working directory: .smithers/features/<name>/)
         #[arg(long)]
         feature: String,
+        /// Task prompt describing what needs to be done
+        #[arg(long)]
+        prompt: Option<String>,
         /// Resume from last checkpoint
         #[arg(long, default_value_t = false)]
         resume: bool,
@@ -25,7 +28,8 @@ enum Cli {
 
 Notes:
 - `--loop <name>` resolves to the file `.smithers/loops/<name>.toml`. The name is a bare identifier, not a path.
-- `loop_name` is `Option<String>` because `--resume` can infer the loop from the checkpoint. If neither `--loop` nor `--resume` is provided, this is caught as a CLI-level error before validation runs (clap cannot express this constraint declaratively, so it requires manual checking in `main.rs`).
+- `--prompt <text>` is the user's task description — what actually needs to be done. The agent `.md` file body serves as the system prompt (defining agent role and behavior), while `--prompt` provides the specific task. This separation makes agents reusable across different tasks.
+- Both `loop_name` and `prompt` are `Option<String>` because `--resume` can infer them from the checkpoint. If neither the flag nor `--resume` is provided, this is caught as a CLI-level error before validation runs (clap cannot express this constraint declaratively, so it requires manual checking in `main.rs`).
 - `#[arg(long = "loop")]` is required — without the explicit rename, clap would derive the flag as `--loop-name`.
 
 ---

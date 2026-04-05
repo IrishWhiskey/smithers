@@ -75,7 +75,7 @@ FAIL = "code"
     let vr = validate(&config, &workflow, &sd, None);
     assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -118,7 +118,7 @@ DONE = "LOOP_COMPLETE"
     let vr = validate(&config, &workflow, &sd, None);
     assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -177,7 +177,7 @@ FAIL = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/retry-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -218,7 +218,7 @@ FAIL = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/retry-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(
         matches!(
             result,
@@ -264,7 +264,7 @@ PASS = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/infinite.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(
         matches!(result, Err(SmithersError::MaxIterations { max: 3 })),
         "expected MaxIterations, got: {result:?}"
@@ -322,6 +322,7 @@ FAIL = "step_b"
             current_step: "step_a".to_string(),
             last_output: "PASS".to_string(),
             iteration: 1,
+            prompt: "Fix the bug".to_string(),
         },
     )
     .unwrap();
@@ -331,7 +332,15 @@ FAIL = "step_b"
 
     // Resume should pick up from step_b (the transition target of step_a/PASS).
     let cp_loaded = read_checkpoint(&feature_dir).unwrap();
-    let result = engine::run(&workflow, &config, &sd, "feat", Some(cp_loaded)).await;
+    let result = engine::run(
+        &workflow,
+        &config,
+        &sd,
+        "feat",
+        "Fix the bug",
+        Some(cp_loaded),
+    )
+    .await;
     assert!(result.is_ok(), "expected Ok on resume, got: {result:?}");
 
     let cp = read_checkpoint(&feature_dir).unwrap();
@@ -398,6 +407,7 @@ PASS = "LOOP_COMPLETE"
             current_step: "deleted_step".to_string(),
             last_output: "PASS".to_string(),
             iteration: 1,
+            prompt: "Fix the bug".to_string(),
         },
     )
     .unwrap();
@@ -406,7 +416,7 @@ PASS = "LOOP_COMPLETE"
     let workflow = load_workflow(&sd.join("loops/test-loop.toml")).unwrap();
 
     let cp = read_checkpoint(&feature_dir).unwrap();
-    let result = engine::run(&workflow, &config, &sd, "feat", Some(cp)).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", Some(cp)).await;
     assert!(
         matches!(result, Err(SmithersError::CheckpointStale { .. })),
         "expected CheckpointStale, got: {result:?}"
@@ -449,7 +459,7 @@ FAIL = "check"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/hook-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -491,7 +501,7 @@ FAIL = "LOOP_COMPLETE"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/hook-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(
         result.is_ok(),
         "expected Ok via FAIL→LOOP_COMPLETE, got: {result:?}"
@@ -550,7 +560,7 @@ FAIL = "agent"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/stdin-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let received = fs::read_to_string(&received_file).unwrap();
