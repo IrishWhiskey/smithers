@@ -390,7 +390,7 @@ Global default in `.smithers/config.toml`:
 
 ```toml
 [backend]
-default = "claude"
+name = "claude"
 
 [backend.claude]
 command = "claude"

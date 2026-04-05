@@ -1,5 +1,5 @@
 [backend]
-default = "claude"
+name = "claude"
 model = "opus"
 
 # Global default for agent step retries (overridable per-step in loop TOML)

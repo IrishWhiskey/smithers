@@ -43,7 +43,7 @@ The `init` command writes a complete, runnable example so the user can `smithers
 **`.smithers/config.toml`**
 ```toml
 [backend]
-default = "claude"
+name = "claude"
 
 [backend.claude]
 command = "claude"
