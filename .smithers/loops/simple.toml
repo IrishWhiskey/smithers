@@ -1,7 +1,20 @@
 name = "simple"
-description = "Developer implements with TDD, reviewer approves. Loops until approved."
-entry = "developer"
-max_iterations = 10
+description = "Design -> design review -> implement -> code review. Loops back on revision requests."
+entry = "designer"
+max_iterations = 15
+
+[steps.designer]
+agent = "agents/designer.md"
+
+[steps.designer.transitions]
+DESIGN_DONE = "design_reviewer"
+
+[steps.design_reviewer]
+agent = "agents/design_reviewer.md"
+
+[steps.design_reviewer.transitions]
+APPROVED = "developer"
+NEEDS_REVISION = "designer"
 
 [steps.developer]
 agent = "agents/developer.md"
