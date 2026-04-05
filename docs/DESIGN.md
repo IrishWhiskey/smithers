@@ -254,6 +254,8 @@ The three formats, in order of fidelity:
 
 ACP is the highest-fidelity format because it provides structured metadata alongside the signal, enabling future features like cost tracking and timing analysis. JSON is a middle ground — structured output without the full ACP envelope. TEXT is the simplest and most universal — any CLI that prints to stdout works.
 
+**v1 simplification**: For v1 (Claude Code only), Smithers uses the first format the backend reports as supported (which will likely be ACP). The full negotiation logic and downgrade toggle are designed now but will only be exercised once multiple backends or explicit `output_format` overrides are configured post-v1.
+
 ### 5.2 Streaming Toggle
 
 When `streaming = true` (the default), backend output is streamed line-by-line to the terminal as it arrives. When `streaming = false`, the full output is buffered and only displayed once the backend process completes. The streaming toggle is passed to `invoke()` so each backend implementation can adjust its behavior accordingly.
