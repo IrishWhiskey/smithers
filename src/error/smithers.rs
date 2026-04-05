@@ -44,6 +44,9 @@ pub enum SmithersError {
     #[error("hook error: {0}")]
     Hook(#[from] HookError),
 
+    #[error(".smithers/ directory already exists at {path}")]
+    AlreadyInitialized { path: PathBuf },
+
     #[error("no .smithers/ directory found (run `smithers init` to create one)")]
     SmithersDirNotFound,
 

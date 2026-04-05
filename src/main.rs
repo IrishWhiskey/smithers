@@ -30,10 +30,18 @@ enum Cli {
 async fn main() {
     let cli = Cli::parse();
     let code = match cli {
-        Cli::Init => {
-            eprintln!("smithers init is not yet implemented");
-            0
-        }
+        Cli::Init => match smithers::init::init(&std::env::current_dir().unwrap()) {
+            Ok(()) => {
+                eprintln!(
+                    "created .smithers/ directory with example config, agent, loop, and hook"
+                );
+                0
+            }
+            Err(e) => {
+                eprintln!("error: {e}");
+                1
+            }
+        },
         Cli::Run {
             loop_name,
             feature,
