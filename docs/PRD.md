@@ -350,7 +350,7 @@ Each run is independent by default. Smithers does not maintain cross-run state, 
 
 ### Supported Backends
 
-Smithers supports multiple AI agent CLIs as backends. Each backend implements a common Rust trait, making the engine backend-agnostic.
+Smithers supports multiple AI agent CLIs as backends. Each backend implements a common Rust trait, making the engine backend-agnostic. **v1 ships with Claude Code only**; the remaining backends are designed here and will be implemented post-v1.
 
 | Backend | CLI Command | Notes |
 |---------|-------------|-------|
@@ -421,7 +421,7 @@ The backend interface is a Rust trait. Adding a new backend is a matter of imple
 - State machine loop engine with agent and hook steps
 - Agent file format (Markdown + YAML frontmatter)
 - Loop file format (TOML)
-- Multi-backend support (Claude Code, Aider, Goose, ForgeCode, OpenHands, Opencode, Oh-my-pi, Pi, Antigravity ACP)
+- Claude Code backend (additional backends designed but not shipped in v1)
 - Output format negotiation (ACP > JSON > TEXT) with per-backend downgrade toggle
 - Per-backend streaming toggle
 - Pre-run validation
@@ -440,6 +440,7 @@ The backend interface is a Rust trait. Adding a new backend is a matter of imple
 - Memory or knowledge persistence across runs
 - Task tracking system
 - Concurrency control or lock files (users use git worktrees)
+- Multiple backend implementations beyond Claude Code (designed but post-v1)
 - Config profiles
 - TUI or structured status display
 - Plugin or extension system
@@ -451,6 +452,7 @@ The backend interface is a Rust trait. Adding a new backend is a matter of imple
 These are ideas that may be explored after v1 is stable:
 
 - **Deterministic completion signaling**: replace magic strings with exit codes for TEXT-format backends
+- **Additional backend implementations**: Aider, Goose, ForgeCode, OpenHands, Opencode, Oh-my-pi, Pi, Antigravity ACP (trait is designed, implementations are post-v1)
 - **Prebuilt binaries**: GitHub Releases alongside `cargo install`
 - **Workspace split**: if the binary accumulates heavy dependencies, split into lib + CLI crates
 - **Configurable verbosity**: `--quiet` and `--verbose` flags for output control

@@ -260,6 +260,8 @@ When `streaming = true` (the default), backend output is streamed line-by-line t
 
 ### 5.3 Supported Backends
 
+**v1 ships with Claude Code only.** The backends below are designed here so the trait and output format negotiation accommodate them from the start, but only Claude Code will be implemented in v1. Post-v1, adding a new backend requires only implementing the trait in a new file within `src/backend/` and registering it in the backend factory.
+
 | Backend | CLI Command | Supported Formats | Notes |
 |---------|-------------|-------------------|-------|
 | **Claude Code** | `claude` | ACP, JSON, TEXT | `--print` for text mode, `--output-format json` for JSON, ACP via `--output-format stream-json` |
@@ -271,8 +273,6 @@ When `streaming = true` (the default), backend output is streamed line-by-line t
 | **Oh-my-pi** | `oh-my-pi` | TEXT | Raspberry Pi-focused AI assistant |
 | **Pi** | `pi` | TEXT | AI assistant CLI |
 | **Antigravity ACP** | `antigravity` | ACP | ACP-native agent (ACP-only) |
-
-Each backend is implemented as a separate file within `src/backend/` (e.g., `claude_code.rs`, `aider.rs`, `goose.rs`). All backends share the same `Backend` trait — the engine is backend-agnostic. Adding a new backend requires only implementing the trait and registering it in the backend factory.
 
 ### 5.4 Claude Code Implementation
 
