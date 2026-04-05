@@ -11,7 +11,7 @@ for task in "$TASKS_DIR"/[0-9][0-9]-*.md; do
   echo "  Running: $name"
   echo "========================================"
   echo ""
-  claude --dangerously-skip-permissions -p "$(cat "$task")"
+  claude --dangerously-skip-permissions --output-format text -p "$(cat "$task")"
   echo ""
   echo "  Completed: $name"
   echo "----------------------------------------"
