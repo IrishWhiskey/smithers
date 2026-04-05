@@ -8,5 +8,7 @@ pub struct BackendConfig {
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]
+    pub params: HashMap<String, String>,
+    #[serde(default)]
     pub custom: HashMap<String, CustomBackendDef>,
 }

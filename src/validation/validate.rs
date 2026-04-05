@@ -339,6 +339,7 @@ mod tests {
             backend: BackendConfig {
                 default: "claude".into(),
                 model: None,
+                params: HashMap::new(),
                 custom: HashMap::new(),
             },
             max_retries: 5,
@@ -359,6 +360,7 @@ mod tests {
             backend: BackendConfig {
                 default: name.into(),
                 model: None,
+                params: HashMap::new(),
                 custom,
             },
             max_retries: 5,
@@ -715,6 +717,7 @@ mod tests {
             backend: BackendConfig {
                 default: "nonexistent_backend".into(),
                 model: None,
+                params: HashMap::new(),
                 custom: HashMap::new(),
             },
             max_retries: 5,

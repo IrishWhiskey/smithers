@@ -70,11 +70,11 @@ fn resolve_invoke_params(agent_step: &AgentStep, config: &Config) -> InvokeParam
         .map(|s| s.to_string())
         .or_else(|| config.backend.model.clone());
 
-    let params = agent_step
-        .backend
-        .as_ref()
-        .map(|b| b.params().clone())
-        .unwrap_or_default();
+    // Start with global params, then overlay step-level params (step wins on conflict).
+    let mut params = config.backend.params.clone();
+    if let Some(step_backend) = agent_step.backend.as_ref() {
+        params.extend(step_backend.params().clone());
+    }
 
     InvokeParams { model, params }
 }
@@ -371,6 +371,7 @@ mod tests {
             backend: BackendConfig {
                 default: "mock".to_string(),
                 model: None,
+                params: HashMap::new(),
                 custom,
             },
             max_retries,
