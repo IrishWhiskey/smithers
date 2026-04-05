@@ -1,5 +1,5 @@
 name = "simple"
-description = "Design -> design review -> implement -> code review. Loops back on revision requests."
+description = "Design -> design review -> implement -> code review -> document. Loops back on revision requests."
 entry = "designer"
 max_iterations = 15
 
@@ -26,5 +26,11 @@ DONE = "reviewer"
 agent = "agents/reviewer.md"
 
 [steps.reviewer.transitions]
-APPROVED = "LOOP_COMPLETE"
+APPROVED = "documenter"
 NEEDS_FIXES = "developer"
+
+[steps.documenter]
+agent = "agents/documenter.md"
+
+[steps.documenter.transitions]
+DONE = "LOOP_COMPLETE"
