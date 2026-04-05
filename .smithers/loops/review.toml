@@ -13,8 +13,5 @@ NEEDS_FIXES = "developer"
 [steps.developer]
 agent = "agents/developer.md"
 
-[steps.developer.backend]
-model = "sonnet"
-
 [steps.developer.transitions]
 DONE = "reviewer"
