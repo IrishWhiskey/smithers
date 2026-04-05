@@ -1,0 +1,17 @@
+name = "simple"
+description = "Developer implements with TDD, reviewer approves. Loops until approved."
+entry = "developer"
+max_iterations = 10
+
+[steps.developer]
+agent = "agents/developer.md"
+
+[steps.developer.transitions]
+DONE = "reviewer"
+
+[steps.reviewer]
+agent = "agents/reviewer.md"
+
+[steps.reviewer.transitions]
+APPROVED = "LOOP_COMPLETE"
+NEEDS_FIXES = "developer"
