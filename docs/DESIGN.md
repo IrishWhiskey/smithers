@@ -52,6 +52,7 @@ The PRD explicitly scopes v1 to a single crate. A workspace split is listed as a
 | `thiserror` | Ergonomic error type definitions |
 | `tokio` (rt, process, io) | Async child process spawning and output streaming |
 | `indexmap` | Preserving insertion order for hook exit-code-to-signal mapping |
+| `async-trait` | Object-safe async trait methods for `Backend` dynamic dispatch |
 
 No web frameworks, no TUI libraries, no database drivers.
 
@@ -85,7 +86,7 @@ struct BackendDef {
 
 The `#[serde(flatten)]` on `backends` allows the TOML to use `[backend.claude]` sections naturally, while the `default` field lives at the `[backend]` level.
 
-**Caveat**: Because `#[serde(flatten)]` merges all remaining keys into `backends`, a backend named `"default"` would be silently swallowed by the `default` field. Validation must reject `"default"` as a backend name.
+**Caveat**: Because `#[serde(flatten)]` merges all remaining keys into `backends`, a backend named `"default"` conflicts with the `default` field. In practice TOML rejects a key that is both a string and a table, so this would surface as a parse error rather than silent data loss. Validation still rejects `"default"` as a backend name (check #14) as a defensive measure with a clearer error message.
 
 ### 4.2 Agent
 
@@ -100,7 +101,9 @@ struct Agent {
 }
 ```
 
-`outputs` uses `IndexMap` to preserve declaration order. This matters for hook exit-code mapping (see Section 8) and for deterministic prompt assembly.
+`outputs` uses `IndexMap` to preserve declaration order. This ensures deterministic prompt assembly — the auto-appended signal section (Section 6.2) always lists signals in the order the agent author declared them.
+
+The `name` field is used for logging and error messages (e.g., "agent 'reviewer' emitted invalid signal"). It is not used for lookup — agents are referenced by file path in loop TOML. Agent names do not need to match their filenames, but should be unique within a workflow for clear diagnostics.
 
 ### 4.3 Workflow (Loop)
 
@@ -144,7 +147,11 @@ struct HookStep {
 
 The `Step` enum uses `#[serde(untagged)]` — serde distinguishes the variants by the presence of the `agent` or `hook` key. `HookStep.transitions` uses `IndexMap` because exit-code-to-signal mapping depends on declaration order.
 
-**Caveat**: `#[serde(untagged)]` produces poor error messages on malformed input. When deserialization fails, serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. A typo like `agnet = "..."` would produce an error about `hook` being missing. If this proves painful in practice, replace with a custom deserializer that inspects key presence directly.
+Agent and hook paths in step definitions (e.g., `agent = "agents/example.md"`, `hook = "hooks/test.sh"`) are resolved relative to the `.smithers/` directory.
+
+**Caveat — untagged deserialization**: `#[serde(untagged)]` produces poor error messages on malformed input. When deserialization fails, serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. A typo like `agnet = "..."` would produce an error about `hook` being missing. If this proves painful in practice, replace with a custom deserializer that inspects key presence directly.
+
+**Caveat — unknown fields**: Neither `AgentStep` nor `HookStep` uses `#[serde(deny_unknown_fields)]`, so extra keys (e.g., `max_retries` on a hook step) are silently ignored. This is a deliberate trade-off: rejecting unknown fields is incompatible with `#[serde(untagged)]` (serde needs to try both variants without hard-failing on extra keys). Validation catches the important semantic errors instead (e.g., check #12 for hook transition count).
 
 ### 4.4 Checkpoint
 
@@ -169,13 +176,16 @@ The struct fields use Rust-friendly names (`loop_name`, `last_signal`) but seria
 ## 5. Backend Trait
 
 ```rust
-trait Backend {
+#[async_trait]
+trait Backend: Send + Sync {
     /// Invoke the backend with the given prompt.
     /// Streams raw output to stdout in real-time.
     /// Returns the full captured output for signal parsing.
     async fn invoke(&self, prompt: &str) -> Result<String, BackendError>;
 }
 ```
+
+The engine needs dynamic dispatch (`Box<dyn Backend>`) because different steps can use different backends. `#[async_trait]` (from the `async-trait` crate) is used to make the trait object-safe — it desugars the `async fn` into a `-> Pin<Box<dyn Future>>` return type. The `Send + Sync` bounds are required for the boxed trait object to be held across `.await` points in the tokio runtime.
 
 ### 5.1 Claude Code Implementation
 
@@ -215,7 +225,7 @@ The child process's stdout is set to `Stdio::piped()`. A read loop consumes stdo
   └──────────────────────────────┘
 ```
 
-Stderr from the backend is inherited (passed through to the terminal) so that the user sees backend diagnostics.
+Stderr from the backend is **inherited** (`Stdio::inherit()`) — passed through directly to the terminal so the user sees backend diagnostics. Stderr is not captured or included in `last_output`. This same approach applies to hooks (Section 6.3).
 
 ---
 
@@ -231,8 +241,10 @@ The PRD describes `LOOP_COMPLETE` as a magic string that agents emit directly in
 
 ```
 fn run(workflow, config, feature, resume) -> Result<()>:
+    install SIGINT handler (see Section 6.5)
     agents = load all agent files referenced by workflow
     backend_pool = resolve backends for each agent step
+    create features/<feature>/ directory if it doesn't exist
 
     if resume:
         checkpoint = load checkpoint from features/<feature>/
@@ -245,6 +257,8 @@ fn run(workflow, config, feature, resume) -> Result<()>:
         step = workflow.entry
         iteration = 0
 
+    // On resume, last_output is unavailable — the checkpoint stores only the
+    // signal name, not the full output. See "Known limitation" note below.
     last_output = None
 
     while iteration < workflow.max_iterations:
@@ -275,8 +289,11 @@ fn run(workflow, config, feature, resume) -> Result<()>:
                     Ok(sig) =>
                         write_checkpoint(feature, workflow, step, sig, iteration)
                         last_output = captured output
-                    Err(e) =>
-                        return Err(abort with context)
+                    Err(HookError::ProcessKilled) =>
+                        return Err(abort — hook killed by signal)
+                    Err(HookError::InsufficientTransitions) =>
+                        return Err(abort — hook exited non-zero
+                            but has no fail transition)
 
         next = step.transitions[signal]
         if next == "LOOP_COMPLETE":
@@ -286,13 +303,17 @@ fn run(workflow, config, feature, resume) -> Result<()>:
     return Err(MaxIterationsExceeded)
 ```
 
-The retry loop is agent-only. Hooks are deterministic and have no retry mechanism — a hook that fails follows its `fail` transition; if there is no matching transition, the loop aborts. Backend crashes (process exit, signal kill) are retried per the PRD, but without prompt injection since the backend never produced output to correct.
+**Known limitation — `last_output` on resume**: The checkpoint stores the signal name but not the full captured output. After resume, the first step runs with `last_output = None`, meaning it will not receive the previous step's output in its prompt (agent) or stdin (hook). This is acceptable because agents operate on the filesystem and can observe prior work directly. Agents should not assume `last_output` is always present.
+
+The retry loop is agent-only. Hooks are deterministic and have no retry mechanism. A hook that exits non-zero follows its `fail` transition (via `signal_from_exit_status`, Section 8). A hook killed by an OS signal or with insufficient transitions aborts the loop. The `Err` path for hooks covers only these fatal cases — a non-zero exit that maps to a valid transition is `Ok(signal)`, not an error.
+
+**PRD deviation — hook retries**: The PRD's failure handling section states "When a step fails … Smithers retries the step" which implies hooks are retried. This design does not retry hooks because they are deterministic — re-running the same script with the same input produces the same result. Retrying would waste time without changing the outcome. Only agent steps (which involve non-deterministic LLM output) benefit from retries.
 
 ### 6.2 Agent Step Execution
 
 1. **Assemble the prompt**:
    - Start with the agent's `prompt_body`
-   - If `last_output` is present, append it under a `## Previous Step Output` header
+   - If `last_output` is `Some(text)` **and** `text` is non-empty, append it under a `## Previous Step Output` header. If `last_output` is `None` or empty, omit this section entirely (don't append an empty header)
    - Append the output signal definitions from frontmatter (auto-generated section)
    - If this is a retry, append the retry context (what went wrong)
 2. **Invoke the backend** via the `Backend` trait
@@ -317,20 +338,36 @@ This is generated from `Agent.outputs` and is the only way signals are communica
 ### 6.3 Hook Step Execution
 
 1. Spawn the hook script as a child process via `tokio::process::Command`
-2. If `last_output` is present, pipe it to the hook's **stdin**
-3. Stream stdout/stderr to the terminal (same tee approach as backends)
+2. If `last_output` is `Some(text)` and non-empty, pipe it to the hook's **stdin**. Otherwise, stdin is connected to `/dev/null`
+3. Tee stdout to the terminal and to a buffer (same approach as backend output streaming). Stderr is **inherited** (passed through to terminal, not captured) — identical to backend stderr handling
 4. Wait for exit
-5. Map exit status to signal:
-   - Process killed by signal (no exit code) → abort with `HookError::ProcessKilled`
-   - Exit 0 → first key in `transitions` (by insertion order)
-   - Non-zero → second key in `transitions`
+5. Map exit status to signal via `signal_from_exit_status` (Section 8):
+   - Process killed by signal (no exit code) → return `Err(HookError::ProcessKilled)`
+   - Exit 0 → `Ok(first key)` in `transitions` (by insertion order)
+   - Non-zero → `Ok(second key)` in `transitions`
+   - Non-zero with < 2 transitions → return `Err(HookError::InsufficientTransitions)`
 6. Return the signal and captured stdout
 
-Hooks do not have a retry mechanism — they are deterministic. If a hook fails, it follows the `fail` transition. If it has no matching transition, the loop aborts.
+Hooks do not have a retry mechanism — they are deterministic (see PRD deviation note in Section 6.1).
 
 ### 6.4 `last_output` Propagation
 
 The output of each step (the full captured stdout) is carried forward as `last_output` and made available to the next step. For agent steps, it is injected into the prompt. For hook steps, it is piped to stdin. This creates a natural data pipeline through the state machine without requiring shared memory or files.
+
+### 6.5 Graceful Shutdown (SIGINT / Ctrl-C)
+
+When the user presses Ctrl-C, Smithers must shut down cleanly rather than retrying the killed step. Without explicit handling, a SIGINT would kill the child process, causing `invoke()` to return `BackendError::ProcessKilled`, which the retry logic would re-attempt — the opposite of what the user wants.
+
+**Implementation**:
+
+1. Install a SIGINT handler at engine startup using `tokio::signal::ctrl_c()` or a shared `AtomicBool` flag
+2. After each child process completes, check the shutdown flag before proceeding
+3. If the flag is set:
+   - Write a checkpoint for the last successfully completed step (if any)
+   - Return `Err(SmithersError::Interrupted)`
+4. The child process itself receives SIGINT directly (it shares the process group) — Smithers does not need to forward the signal
+
+The key insight is that SIGINT is checked **between steps**, not mid-invocation. The current child process is allowed to die naturally (the OS delivers SIGINT to the process group). Smithers then observes the `ProcessKilled` error, checks the shutdown flag, and exits instead of retrying.
 
 ---
 
@@ -357,6 +394,12 @@ fn parse_signal(output: &str, valid_signals: &[&str]) -> Result<String, InvalidS
 Agents frequently reason about signals before producing a final answer. For example, a reviewer might write "I considered emitting PASS, but there are issues" before concluding with FAIL. Scanning from the bottom avoids false positives from reasoning text.
 
 The signal must appear on its own line (after trimming whitespace). This prevents partial matches within prose.
+
+### Signal Case Sensitivity
+
+Signal matching is **case-sensitive** — `PASS` and `pass` are distinct signals. The convention is **UPPER_SNAKE_CASE** for all signal names (e.g., `PASS`, `FAIL`, `LOOP_COMPLETE`, `NEEDS_REVIEW`). This makes signals visually distinct from prose in agent output and reduces false-positive matches.
+
+Note: the PRD examples use lowercase signals (`pass`, `fail`, `complete`). This design standardizes on uppercase. Agent authors and loop TOML files must use the same case consistently — validation check #6 enforces exact match between transition keys and declared agent outputs.
 
 ### Retry Prompt Injection
 
@@ -404,7 +447,7 @@ fn signal_from_exit_status(
 
 The function takes `ExitStatus` rather than a bare `i32` so the killed-by-signal case (`code()` returns `None`) is handled explicitly.
 
-**Convention**: hook transitions should be declared as `pass` first, `fail` second. Validation (Section 9) will warn if a hook step has fewer than two transitions.
+**Convention**: hook transitions should be declared as `PASS` first, `FAIL` second. Validation (Section 9) rejects hook steps with fewer than two transitions (check #12) because a single-transition hook would crash at runtime if the hook exits non-zero.
 
 ---
 
@@ -422,14 +465,18 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 4 | All agent `.md` files exist and parse (valid frontmatter, at least one output) | Error |
 | 5 | All hook scripts exist and are executable (`+x`) | Error |
 | 6 | Every agent step transition key matches a declared output in the agent's frontmatter | Error |
-| 7 | Every transition target is either `LOOP_COMPLETE` or a step defined in the loop | Error |
-| 8 | Default backend is defined in config | Error |
-| 9 | Backend CLI is found in `PATH` | Error |
-| 10 | Hook steps have at least 2 transitions | Warning |
-| 11 | Steps unreachable from `entry` (not a transition target and not `entry`) | Warning |
-| 12 | No backend is named `"default"` (conflicts with `#[serde(flatten)]`) | Error |
-| 13 | On `--resume`: checkpoint file exists for the given feature | Error |
-| 14 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
+| 7 | Every declared agent output has a corresponding transition entry (no unhandled signals) | Error |
+| 8 | Every transition target is either `LOOP_COMPLETE` or a step defined in the loop | Error |
+| 9 | Default backend is defined in config | Error |
+| 10 | Every per-step `backend` override references a backend defined in config | Error |
+| 11 | Backend CLI is found in `PATH` (for default and all referenced per-step backends) | Error |
+| 12 | Hook steps have at least 2 transitions | Error |
+| 13 | No step is named `LOOP_COMPLETE` (reserved as a transition target) | Error |
+| 14 | No backend is named `"default"` (conflicts with `#[serde(flatten)]`) | Error |
+| 15 | Steps unreachable from `entry` (not a transition target and not `entry`) | Warning |
+| 16 | On `--resume`: checkpoint file exists for the given feature | Error |
+| 17 | On `--resume`: checkpoint's `loop_name` matches `--loop` argument (if provided) | Error |
+| 18 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
 
 ### Implementation
 
@@ -444,7 +491,7 @@ fn validate(config: &Config, workflow: &Workflow, smithers_dir: &Path) -> Valida
 
 Errors are fatal — `smithers run` exits non-zero. Warnings are printed but execution proceeds.
 
-### Graph Reachability (Check #11)
+### Graph Reachability (Check #15)
 
 Build an adjacency set from all transitions. Walk from `entry`, collecting visited steps. Any step not visited is unreachable. This is a simple BFS/DFS — no need for a graph library.
 
@@ -488,6 +535,8 @@ If the checkpoint indicates the last step produced a signal that maps to `LOOP_C
 
 These checks catch the case where the loop TOML was edited between runs — a checkpoint referencing a deleted step produces a clear error instead of a panic.
 
+**Note on `last_output`**: The checkpoint does not store the previous step's captured output — only the signal name. On resume, the first step runs with `last_output = None`. This is a deliberate trade-off: storing full output would make checkpoints arbitrarily large (a verbose test suite could produce megabytes). Agents that need context from prior steps should read from the filesystem rather than depending on `last_output`.
+
 ### Fresh Run
 
 Without `--resume`, any existing checkpoint for the feature is overwritten from step one. The `features/<feature>/` directory is created if it doesn't exist but is **not** cleared — agents may have written working files the user wants to keep.
@@ -520,7 +569,8 @@ enum Cli {
 ```
 
 Notes:
-- `loop_name` is `Option<String>` because `--resume` can infer the loop from the checkpoint. If neither `--loop` nor `--resume` is provided, emit an error.
+- `--loop <name>` resolves to the file `.smithers/loops/<name>.toml`. The name is a bare identifier, not a path.
+- `loop_name` is `Option<String>` because `--resume` can infer the loop from the checkpoint. If neither `--loop` nor `--resume` is provided, this is caught as a CLI-level error before validation runs (clap cannot express this constraint declaratively, so it requires manual checking in `main.rs`).
 - `#[arg(long = "loop")]` is required — without the explicit rename, clap would derive the flag as `--loop-name`.
 
 ### `smithers init`
@@ -612,6 +662,9 @@ enum SmithersError {
     #[error("backend error: {0}")]
     Backend(#[from] BackendError),
 
+    #[error("hook error: {0}")]
+    Hook(#[from] HookError),
+
     #[error("no .smithers/ directory found (run `smithers init` to create one)")]
     SmithersDirNotFound,
 
@@ -624,10 +677,36 @@ enum SmithersError {
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
 
+    #[error("interrupted by user (Ctrl-C)")]
+    Interrupted,
+
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
+
+#[derive(thiserror::Error, Debug)]
+enum BackendError {
+    #[error("process killed by signal (no exit code)")]
+    ProcessKilled,
+
+    #[error("process exited with code {code}")]
+    ProcessFailed { code: i32 },
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+#[derive(thiserror::Error, Debug)]
+enum HookError {
+    #[error("hook process killed by signal (no exit code)")]
+    ProcessKilled,
+
+    #[error("hook exited non-zero but has fewer than 2 transitions — cannot determine fail signal")]
+    InsufficientTransitions,
+}
 ```
+
+`ValidationResult` requires a manual `Display` implementation since `#[error("validation failed:\n{0}")]` uses it via the format string. The implementation should join all error messages with newlines and append warnings (prefixed with "warning:") after errors.
 
 All errors carry enough context to produce actionable messages. The user should be able to fix the problem from the error alone.
 
@@ -710,8 +789,17 @@ agent = "agents/example.md"
 max_retries = 2
 
 [steps.greet.transitions]
-DONE = "LOOP_COMPLETE"
+DONE = "check"
+
+[steps.check]
+hook = "hooks/example.sh"
+
+[steps.check.transitions]
+PASS = "LOOP_COMPLETE"
+FAIL = "greet"
 ```
+
+This wires the example agent into a hook step, demonstrating both step types and a transition cycle (the hook can send control back to the agent on failure).
 
 **`.smithers/hooks/example.sh`**
 ```bash
