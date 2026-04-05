@@ -30,19 +30,76 @@ impl fmt::Display for ValidationResult {
     }
 }
 
-/// Validation errors — expanded in Task 13.
+/// Validation errors collected during the pre-run validation phase.
 #[derive(thiserror::Error, Debug)]
 pub enum ValidationError {
+    // Check 3
     #[error("entry step '{0}' not found in loop")]
     EntryStepNotFound(String),
 
+    // Check 4
     #[error("agent file not found: {0}")]
     AgentFileNotFound(String),
+
+    #[error("agent file failed to parse: {path}: {reason}")]
+    AgentParseFailed { path: String, reason: String },
+
+    // Check 5
+    #[error("hook script not found: {0}")]
+    HookScriptNotFound(String),
+
+    #[error("hook script not executable: {0}")]
+    HookScriptNotExecutable(String),
+
+    // Check 6
+    #[error("step '{step}': transition key '{key}' not in agent outputs")]
+    TransitionKeyNotInOutputs { step: String, key: String },
+
+    // Check 7
+    #[error("step '{step}': agent output '{output}' has no transition")]
+    OutputWithoutTransition { step: String, output: String },
+
+    // Check 8
+    #[error("step '{step}': transition target '{target}' is not a defined step or LOOP_COMPLETE")]
+    InvalidTransitionTarget { step: String, target: String },
+
+    // Check 9
+    #[error("default backend '{0}' not defined in [backend] section")]
+    DefaultBackendNotDefined(String),
+
+    // Check 10
+    #[error("step '{step}': backend override '{backend}' not defined in config")]
+    BackendOverrideNotDefined { step: String, backend: String },
+
+    // Check 11
+    #[error("backend '{backend}': command '{command}' not found in PATH")]
+    BackendCliNotFound { backend: String, command: String },
+
+    // Check 12
+    #[error("hook step '{step}' has {count} transition(s), need at least 2")]
+    HookInsufficientTransitions { step: String, count: usize },
+
+    // Check 13
+    #[error("step name '{0}' is reserved (LOOP_COMPLETE)")]
+    ReservedStepName(String),
+
+    // Check 14
+    #[error("backend name '{0}' is reserved (\"default\" conflicts with config flatten)")]
+    ReservedBackendName(String),
+
+    // Check 17
+    #[error("checkpoint loop '{actual}' does not match workflow '{expected}'")]
+    CheckpointLoopMismatch { expected: String, actual: String },
+
+    // Check 18
+    #[error("checkpoint references step '{0}' which does not exist in loop")]
+    CheckpointStepNotFound(String),
 }
 
-/// Validation warnings — expanded in Task 13.
+/// Validation warnings collected during the pre-run validation phase.
 #[derive(thiserror::Error, Debug)]
 pub enum ValidationWarning {
+    // Check 15
     #[error("step '{0}' is unreachable from entry")]
     UnreachableStep(String),
 }
