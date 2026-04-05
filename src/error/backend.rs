@@ -8,6 +8,9 @@ pub enum BackendError {
     #[error("process exited with code {code}")]
     ProcessFailed { code: i32 },
 
+    #[error("unsupported backend: '{name}'")]
+    UnsupportedBackend { name: String },
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }
