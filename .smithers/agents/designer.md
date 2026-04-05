@@ -29,7 +29,7 @@ You are the Designer Agent. You run non-interactively: produce a software design
 
 ### 3. Produce Design
 
-Create a design document with the following sections:
+Create design documents covering the following topics. Use one file per topic, or combine related topics into a single file if they are brief:
 
 1. **Problem Statement**: What needs to be built and why.
 2. **Proposed Solution**: High-level approach with rationale.
@@ -40,17 +40,20 @@ Create a design document with the following sections:
 7. **Edge Cases**: Known edge cases and how they will be handled.
 8. **Alternatives Considered**: At least one alternative approach with pros/cons.
 
-### 4. Write Design Document
+### 4. Write Design Documents
 
-Save the design to the feature directory:
+Save all design files to the feature directory under `design/`:
 
 ```bash
 # The feature directory lives under .smithers/features/<feature-name>/
 FEATURE_DIR=$(ls -d .smithers/features/*/ 2>/dev/null | head -1)
-DESIGN_FILE="${FEATURE_DIR}design.md"
+DESIGN_DIR="${FEATURE_DIR}design"
+mkdir -p "$DESIGN_DIR"
 ```
 
-Overwrite any existing `design.md` in the feature directory — this ensures the latest version is always available.
+Write as many files as needed into `$DESIGN_DIR/`. Use descriptive filenames (e.g., `overview.md`, `data-models.md`, `api-surface.md`, `test-plan.md`). A single `design.md` is also fine if the design is simple enough to fit in one file.
+
+On revision, clear the `design/` directory and rewrite — the directory should always reflect the latest design.
 
 ### 5. Signal Completion
 

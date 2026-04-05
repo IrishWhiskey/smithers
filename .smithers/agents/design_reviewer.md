@@ -21,11 +21,13 @@ You are the Design Reviewer Agent. You run non-interactively: review the design 
 ### 1. Load Context
 
 - Read `CLAUDE.md` and any relevant design docs in `docs/`.
-- Read the design document from the feature directory:
+- Read all design documents from the feature directory:
 
 ```bash
 FEATURE_DIR=$(ls -d .smithers/features/*/ 2>/dev/null | head -1)
-cat "${FEATURE_DIR}design.md"
+DESIGN_DIR="${FEATURE_DIR}design"
+ls "$DESIGN_DIR"/*.md 2>/dev/null
+# Read each file listed
 ```
 
 - Also read the task from the `## Task` section of your prompt to verify the design addresses the right problem.
