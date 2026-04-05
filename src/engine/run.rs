@@ -8,11 +8,11 @@ use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::agent::{load_agent, Agent};
-use crate::backend::{create_backend, resolve_format, Backend};
+use crate::backend::{create_backend, resolve_format, Backend, InvokeParams};
 use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
-use crate::error::{BackendError, SmithersError};
-use crate::workflow::{Step, Workflow};
+use crate::error::SmithersError;
+use crate::workflow::{AgentStep, Step, Workflow};
 
 use super::hook_signal::signal_from_exit_status;
 use super::parse_signal::parse_signal;
@@ -52,6 +52,33 @@ pub async fn run(
     .await
 }
 
+/// Resolve the effective backend name for an agent step.
+fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'a str {
+    agent_step
+        .backend
+        .as_ref()
+        .and_then(|b| b.backend_name())
+        .unwrap_or(&config.backend.default)
+}
+
+/// Build InvokeParams for an agent step, merging step overrides with global defaults.
+fn resolve_invoke_params(agent_step: &AgentStep, config: &Config) -> InvokeParams {
+    let model = agent_step
+        .backend
+        .as_ref()
+        .and_then(|b| b.model())
+        .map(|s| s.to_string())
+        .or_else(|| config.backend.model.clone());
+
+    let params = agent_step
+        .backend
+        .as_ref()
+        .map(|b| b.params().clone())
+        .unwrap_or_default();
+
+    InvokeParams { model, params }
+}
+
 async fn run_loop(
     workflow: &Workflow,
     config: &Config,
@@ -72,29 +99,18 @@ async fn run_loop(
         }
     }
 
-    // Resolve backends keyed by backend name (not step name) so steps sharing
-    // the same backend reuse one instance.
-    let mut backends: HashMap<String, (Box<dyn Backend>, OutputFormat, bool)> = HashMap::new();
+    // Resolve backends keyed by backend name so steps sharing the same
+    // backend reuse one instance.
+    let mut backends: HashMap<String, (Box<dyn Backend>, OutputFormat)> = HashMap::new();
     for step in workflow.steps.values() {
         if let Step::Agent(agent_step) = step {
-            let backend_name = agent_step
-                .backend
-                .as_deref()
-                .unwrap_or(&config.backend.default);
+            let backend_name = resolve_backend_name(agent_step, config);
             if backends.contains_key(backend_name) {
                 continue;
             }
-            let backend_def = config.backend.backends.get(backend_name).ok_or_else(|| {
-                SmithersError::Backend(BackendError::UnsupportedBackend {
-                    name: backend_name.to_string(),
-                })
-            })?;
-            let backend = create_backend(backend_name, backend_def)?;
-            let format = resolve_format(backend_def, backend.as_ref())?;
-            backends.insert(
-                backend_name.to_string(),
-                (backend, format, backend_def.streaming),
-            );
+            let backend = create_backend(backend_name, config)?;
+            let format = resolve_format(backend.as_ref())?;
+            backends.insert(backend_name.to_string(), (backend, format));
         }
     }
 
@@ -140,15 +156,14 @@ async fn run_loop(
         let (signal, next, step_output) = match step {
             Step::Agent(agent_step) => {
                 let agent = &agents[&agent_step.agent];
-                let backend_name = agent_step
-                    .backend
-                    .as_deref()
-                    .unwrap_or(&config.backend.default);
+                let backend_name = resolve_backend_name(agent_step, config);
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
+                let invoke_params = resolve_invoke_params(agent_step, config);
 
                 let (sig, output) = execute_agent_step(
                     agent,
                     &backends[backend_name],
+                    &invoke_params,
                     max_retries,
                     &current_step_name,
                     prompt,
@@ -215,23 +230,25 @@ async fn run_loop(
 }
 
 /// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
+#[allow(clippy::too_many_arguments)]
 async fn execute_agent_step(
     agent: &Agent,
-    backend_instance: &(Box<dyn Backend>, OutputFormat, bool),
+    backend_instance: &(Box<dyn Backend>, OutputFormat),
+    invoke_params: &InvokeParams,
     max_retries: u32,
     step_name: &str,
     task_prompt: &str,
     last_output: Option<&str>,
     shutdown: &AtomicBool,
 ) -> Result<(String, String), SmithersError> {
-    let (backend, format, streaming) = backend_instance;
+    let (backend, format) = backend_instance;
     let valid_signals: Vec<&str> = agent.outputs.keys().map(|s| s.as_str()).collect();
     let mut retries = 0u32;
     let mut retry_context: Option<String> = None;
 
     loop {
         let prompt = assemble_prompt(agent, task_prompt, last_output, retry_context.as_deref());
-        let result = backend.invoke(&prompt, *format, *streaming).await;
+        let result = backend.invoke(&prompt, *format, true, invoke_params).await;
 
         if shutdown.load(Ordering::SeqCst) {
             return Err(SmithersError::Interrupted);
@@ -309,8 +326,8 @@ async fn execute_hook_step(
 mod tests {
     use super::*;
     use crate::checkpoint::read_checkpoint;
-    use crate::config::{BackendConfig, BackendDef};
-    use crate::workflow::{AgentStep, HookStep};
+    use crate::config::BackendConfig;
+    use crate::workflow::{HookStep, Step};
     use indexmap::IndexMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -342,20 +359,19 @@ mod tests {
     }
 
     fn make_config(command: &str, args: Vec<String>, max_retries: u32) -> Config {
-        let mut backends = HashMap::new();
-        backends.insert(
-            "claude".to_string(),
-            BackendDef {
+        let mut custom = HashMap::new();
+        custom.insert(
+            "mock".to_string(),
+            crate::config::CustomBackendDef {
                 command: command.to_string(),
-                args,
-                output_format: Some(OutputFormat::Text),
-                streaming: false,
+                invariant_args: args,
             },
         );
         Config {
             backend: BackendConfig {
-                default: "claude".to_string(),
-                backends,
+                default: "mock".to_string(),
+                model: None,
+                custom,
             },
             max_retries,
         }

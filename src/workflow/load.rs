@@ -20,7 +20,7 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::workflow::step::Step;
+    use crate::workflow::step::{BackendStepConfig, Step};
 
     fn write_workflow(dir: &Path, filename: &str, content: &str) -> PathBuf {
         let path = dir.join(filename);
@@ -67,7 +67,10 @@ mod tests {
         assert!(matches!(coder, Step::Agent(_)));
         if let Step::Agent(agent) = coder {
             assert_eq!(agent.agent, PathBuf::from("agents/coder.md"));
-            assert_eq!(agent.backend, Some("claude".into()));
+            assert_eq!(
+                agent.backend,
+                Some(BackendStepConfig::Name("claude".into()))
+            );
             assert_eq!(agent.max_retries, Some(3));
             assert_eq!(agent.transitions["complete"], "run-tests");
         }
@@ -82,7 +85,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_agent_step_with_backend_override() {
+    fn parse_agent_step_with_backend_override_string() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_workflow(
             dir.path(),
@@ -103,7 +106,80 @@ mod tests {
 
         let workflow = load_workflow(&path).unwrap();
         if let Step::Agent(agent) = &workflow.steps["s"] {
-            assert_eq!(agent.backend, Some("codex".into()));
+            assert_eq!(agent.backend, Some(BackendStepConfig::Name("codex".into())));
+        } else {
+            panic!("expected Agent step");
+        }
+    }
+
+    #[test]
+    fn parse_agent_step_with_backend_override_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_workflow(
+            dir.path(),
+            "workflow.toml",
+            r#"
+            name = "w"
+            entry = "s"
+            max_iterations = 1
+
+            [steps.s]
+            agent = "agents/a.md"
+
+            [steps.s.backend]
+            name = "claude"
+            model = "opus"
+
+            [steps.s.backend.params]
+            effort = "high"
+
+            [steps.s.transitions]
+            done = "LOOP_COMPLETE"
+            "#,
+        );
+
+        let workflow = load_workflow(&path).unwrap();
+        if let Step::Agent(agent) = &workflow.steps["s"] {
+            let backend = agent.backend.as_ref().unwrap();
+            assert_eq!(backend.backend_name(), Some("claude"));
+            assert_eq!(backend.model(), Some("opus"));
+            assert_eq!(
+                backend.params().get("effort").map(|s| s.as_str()),
+                Some("high")
+            );
+        } else {
+            panic!("expected Agent step");
+        }
+    }
+
+    #[test]
+    fn parse_agent_step_with_backend_table_model_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_workflow(
+            dir.path(),
+            "workflow.toml",
+            r#"
+            name = "w"
+            entry = "s"
+            max_iterations = 1
+
+            [steps.s]
+            agent = "agents/a.md"
+
+            [steps.s.backend]
+            model = "opus"
+
+            [steps.s.transitions]
+            done = "LOOP_COMPLETE"
+            "#,
+        );
+
+        let workflow = load_workflow(&path).unwrap();
+        if let Step::Agent(agent) = &workflow.steps["s"] {
+            let backend = agent.backend.as_ref().unwrap();
+            assert_eq!(backend.backend_name(), None); // uses global default
+            assert_eq!(backend.model(), Some("opus"));
+            assert!(backend.params().is_empty());
         } else {
             panic!("expected Agent step");
         }
@@ -342,7 +418,10 @@ mod tests {
         // Planner
         if let Step::Agent(planner) = &workflow.steps["planner"] {
             assert_eq!(planner.agent, PathBuf::from("agents/planner.md"));
-            assert_eq!(planner.backend, Some("claude".into()));
+            assert_eq!(
+                planner.backend,
+                Some(BackendStepConfig::Name("claude".into()))
+            );
             assert_eq!(planner.max_retries, Some(3));
             assert_eq!(planner.transitions["complete"], "developer");
         } else {
@@ -352,7 +431,10 @@ mod tests {
         // Developer
         if let Step::Agent(developer) = &workflow.steps["developer"] {
             assert_eq!(developer.agent, PathBuf::from("agents/developer.md"));
-            assert_eq!(developer.backend, Some("claude".into()));
+            assert_eq!(
+                developer.backend,
+                Some(BackendStepConfig::Name("claude".into()))
+            );
             assert_eq!(developer.max_retries, Some(5));
             assert_eq!(developer.transitions["complete"], "run-tests");
         } else {
@@ -373,7 +455,10 @@ mod tests {
         // Reviewer
         if let Step::Agent(reviewer) = &workflow.steps["reviewer"] {
             assert_eq!(reviewer.agent, PathBuf::from("agents/reviewer.md"));
-            assert_eq!(reviewer.backend, Some("claude".into()));
+            assert_eq!(
+                reviewer.backend,
+                Some(BackendStepConfig::Name("claude".into()))
+            );
             assert_eq!(reviewer.max_retries, Some(3));
             assert_eq!(reviewer.transitions["pass"], "LOOP_COMPLETE");
             assert_eq!(reviewer.transitions["fail"], "developer");

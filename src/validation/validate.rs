@@ -2,6 +2,7 @@ use std::collections::{HashSet, VecDeque};
 use std::path::Path;
 
 use crate::agent::parse_agent;
+use crate::backend::create_backend;
 use crate::checkpoint::Checkpoint;
 use crate::config::Config;
 use crate::error::{ValidationError, ValidationResult, ValidationWarning};
@@ -24,7 +25,7 @@ pub fn validate(
     let mut warnings = Vec::new();
 
     validate_workflow_structure(workflow, &mut errors);
-    validate_backends(config, &mut errors);
+    validate_default_backend(config, &mut errors);
 
     for (step_name, step) in &workflow.steps {
         match step {
@@ -65,33 +66,36 @@ fn validate_workflow_structure(workflow: &Workflow, errors: &mut Vec<ValidationE
     }
 }
 
-/// Checks 9, 11, 14: default backend defined, CLIs in PATH, no "default" name.
-fn validate_backends(config: &Config, errors: &mut Vec<ValidationError>) {
-    for backend_name in config.backend.backends.keys() {
-        if backend_name == "default" {
-            errors.push(ValidationError::ReservedBackendName(backend_name.clone()));
-        }
-    }
-    if !config
-        .backend
-        .backends
-        .contains_key(&config.backend.default)
-    {
+/// Check 9: default backend can be resolved (known or custom).
+fn validate_default_backend(config: &Config, errors: &mut Vec<ValidationError>) {
+    if !is_valid_backend(&config.backend.default, config) {
         errors.push(ValidationError::DefaultBackendNotDefined(
             config.backend.default.clone(),
         ));
+        return;
     }
-    for (name, def) in &config.backend.backends {
-        if name == "default" {
-            continue;
+
+    // Check 11: default backend CLI is in PATH.
+    match create_backend(&config.backend.default, config) {
+        Ok(backend) => {
+            if !is_command_in_path(backend.command()) {
+                errors.push(ValidationError::BackendCliNotFound {
+                    backend: config.backend.default.clone(),
+                    command: backend.command().to_string(),
+                });
+            }
         }
-        if !is_command_in_path(&def.command) {
-            errors.push(ValidationError::BackendCliNotFound {
-                backend: name.clone(),
-                command: def.command.clone(),
-            });
+        Err(_) => {
+            errors.push(ValidationError::DefaultBackendNotDefined(
+                config.backend.default.clone(),
+            ));
         }
     }
+}
+
+/// Returns true if the backend name is valid (known or defined in custom).
+fn is_valid_backend(name: &str, config: &Config) -> bool {
+    crate::backend::factory::is_known_backend(name) || config.backend.custom.contains_key(name)
 }
 
 /// Checks 4, 6, 7, 8, 10: agent file, transitions, backend override.
@@ -139,12 +143,25 @@ fn validate_agent_step(
         }
     }
 
-    if let Some(backend_name) = &agent_step.backend {
-        if !config.backend.backends.contains_key(backend_name) {
-            errors.push(ValidationError::BackendOverrideNotDefined {
-                step: step_name.to_string(),
-                backend: backend_name.clone(),
-            });
+    // Check 10: per-step backend override is valid.
+    if let Some(backend_config) = &agent_step.backend {
+        if let Some(backend_name) = backend_config.backend_name() {
+            if !is_valid_backend(backend_name, config) {
+                errors.push(ValidationError::BackendOverrideNotDefined {
+                    step: step_name.to_string(),
+                    backend: backend_name.to_string(),
+                });
+            } else {
+                // Check CLI is in PATH for the overridden backend.
+                if let Ok(backend) = create_backend(backend_name, config) {
+                    if !is_command_in_path(backend.command()) {
+                        errors.push(ValidationError::BackendCliNotFound {
+                            backend: backend_name.to_string(),
+                            command: backend.command().to_string(),
+                        });
+                    }
+                }
+            }
         }
     }
 
@@ -298,9 +315,9 @@ mod tests {
     use tempfile::TempDir;
 
     use crate::checkpoint::Checkpoint;
-    use crate::config::{BackendConfig, BackendDef, Config};
+    use crate::config::{BackendConfig, Config, CustomBackendDef};
     use crate::error::{ValidationError, ValidationWarning};
-    use crate::workflow::{AgentStep, HookStep, Step, Workflow};
+    use crate::workflow::{AgentStep, BackendStepConfig, HookStep, Step, Workflow};
 
     use super::validate;
 
@@ -316,34 +333,33 @@ mod tests {
         "---\nname: coder\ndescription: Writes code\noutputs:\n  done: Task completed\n---\n\nYou are a coding agent.\n"
     }
 
-    /// Create a BackendDef whose command exists in PATH.
-    fn backend_def_in_path() -> BackendDef {
-        BackendDef {
-            command: "sh".into(),
-            args: vec![],
-            output_format: None,
-            streaming: true,
-        }
-    }
-
-    /// Create a BackendDef whose command does NOT exist in PATH.
-    fn backend_def_not_in_path() -> BackendDef {
-        BackendDef {
-            command: "smithers_nonexistent_binary_xyz".into(),
-            args: vec![],
-            output_format: None,
-            streaming: true,
-        }
-    }
-
-    /// Build a minimal valid Config with one backend named `claude`.
+    /// Build a minimal valid Config with "claude" as default (known backend).
     fn valid_config() -> Config {
-        let mut backends = HashMap::new();
-        backends.insert("claude".into(), backend_def_in_path());
         Config {
             backend: BackendConfig {
                 default: "claude".into(),
-                backends,
+                model: None,
+                custom: HashMap::new(),
+            },
+            max_retries: 5,
+        }
+    }
+
+    /// Build a config with a custom backend whose command is in PATH.
+    fn config_with_custom_backend(name: &str, command: &str) -> Config {
+        let mut custom = HashMap::new();
+        custom.insert(
+            name.into(),
+            CustomBackendDef {
+                command: command.into(),
+                invariant_args: vec![],
+            },
+        );
+        Config {
+            backend: BackendConfig {
+                default: name.into(),
+                model: None,
+                custom,
             },
             max_retries: 5,
         }
@@ -375,16 +391,14 @@ mod tests {
     }
 
     /// Write a valid agent file into `dir` and return its relative filename.
-    fn write_agent_file(dir: &Path) -> String {
+    fn write_agent_file(dir: &std::path::Path) -> String {
         let filename = "coder.md";
         std::fs::write(dir.join(filename), valid_agent_md()).unwrap();
         filename.to_string()
     }
 
-    use std::path::Path;
-
     /// Write a hook script into `dir` with executable permissions.
-    fn write_hook_script(dir: &Path, name: &str) -> String {
+    fn write_hook_script(dir: &std::path::Path, name: &str) -> String {
         let path = dir.join(name);
         std::fs::write(&path, "#!/bin/sh\nexit 0\n").unwrap();
         #[cfg(unix)]
@@ -700,7 +714,8 @@ mod tests {
         let config = Config {
             backend: BackendConfig {
                 default: "nonexistent_backend".into(),
-                backends: HashMap::new(),
+                model: None,
+                custom: HashMap::new(),
             },
             max_retries: 5,
         };
@@ -713,7 +728,7 @@ mod tests {
         )));
     }
 
-    // ── Check 10: Per-step backend override not in config ───────────
+    // ── Check 10: Per-step backend override not valid ───────────────
 
     #[test]
     fn check10_backend_override_not_defined() {
@@ -729,7 +744,7 @@ mod tests {
             "code".into(),
             Step::Agent(AgentStep {
                 agent: PathBuf::from(&agent_file),
-                backend: Some("missing_backend".into()),
+                backend: Some(BackendStepConfig::Name("missing_backend".into())),
                 max_retries: None,
                 transitions,
             }),
@@ -758,15 +773,7 @@ mod tests {
         let agent_file = write_agent_file(dir.path());
         let wf = valid_workflow(&agent_file);
 
-        let mut backends = HashMap::new();
-        backends.insert("broken".into(), backend_def_not_in_path());
-        let config = Config {
-            backend: BackendConfig {
-                default: "broken".into(),
-                backends,
-            },
-            max_retries: 5,
-        };
+        let config = config_with_custom_backend("broken", "smithers_nonexistent_binary_xyz");
 
         let result = validate(&config, &wf, dir.path(), None);
         assert!(result.errors.iter().any(|e| matches!(
@@ -825,7 +832,7 @@ mod tests {
         )));
     }
 
-    // ── Check 13: Step named LOOP_COMPLETE ──────────────────────────
+    // ── Check 13: Step named LOOP_COMPLETE ──���───────────────────────
 
     #[test]
     fn check13_reserved_step_name() {
@@ -867,32 +874,6 @@ mod tests {
         assert!(result.errors.iter().any(
             |e| matches!(e, ValidationError::ReservedStepName(name) if name == "LOOP_COMPLETE")
         ));
-    }
-
-    // ── Check 14: Backend named "default" ───────────────────────────
-
-    #[test]
-    fn check14_reserved_backend_name() {
-        let dir = TempDir::new().unwrap();
-        let agent_file = write_agent_file(dir.path());
-        let wf = valid_workflow(&agent_file);
-
-        let mut backends = HashMap::new();
-        backends.insert("default".into(), backend_def_in_path());
-        backends.insert("claude".into(), backend_def_in_path());
-        let config = Config {
-            backend: BackendConfig {
-                default: "claude".into(),
-                backends,
-            },
-            max_retries: 5,
-        };
-
-        let result = validate(&config, &wf, dir.path(), None);
-        assert!(result
-            .errors
-            .iter()
-            .any(|e| matches!(e, ValidationError::ReservedBackendName(name) if name == "default")));
     }
 
     // ── Check 15: Unreachable step ──────────────────────────────────
@@ -1014,7 +995,16 @@ mod tests {
         let wf = valid_workflow(&agent_file);
 
         let result = validate(&valid_config(), &wf, dir.path(), None);
-        assert!(!result.has_errors());
+        // claude is a known backend but won't be in PATH in test — filter that
+        let non_cli_errors: Vec<_> = result
+            .errors
+            .iter()
+            .filter(|e| !matches!(e, ValidationError::BackendCliNotFound { .. }))
+            .collect();
+        assert!(
+            non_cli_errors.is_empty(),
+            "unexpected errors: {non_cli_errors:?}"
+        );
         assert!(result.warnings.is_empty());
     }
 

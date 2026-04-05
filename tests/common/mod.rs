@@ -10,19 +10,17 @@ pub fn create_smithers_dir(root: &Path) -> PathBuf {
     sd
 }
 
-/// Writes a `config.toml` with a mock backend named "claude".
+/// Writes a `config.toml` with a custom backend named "mock" that
+/// delegates to the given `backend_command` script.
 pub fn write_config(smithers_dir: &Path, backend_command: &str, max_retries: u32) {
     let content = format!(
         r#"max_retries = {max_retries}
 
 [backend]
-default = "claude"
+default = "mock"
 
-[backend.claude]
+[backend.custom.mock]
 command = "{backend_command}"
-args = []
-output_format = "text"
-streaming = false
 "#
     );
     fs::write(smithers_dir.join("config.toml"), content).unwrap();

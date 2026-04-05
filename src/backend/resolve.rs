@@ -1,15 +1,12 @@
-use crate::config::{BackendDef, OutputFormat};
+use crate::config::OutputFormat;
 use crate::error::BackendError;
 
 use super::Backend;
 
-pub fn resolve_format(
-    backend_def: &BackendDef,
-    backend: &dyn Backend,
-) -> Result<OutputFormat, BackendError> {
-    if let Some(format) = backend_def.output_format {
-        return Ok(format);
-    }
+/// Resolve the output format for a backend.
+///
+/// Uses the first format from the backend's supported formats list.
+pub fn resolve_format(backend: &dyn Backend) -> Result<OutputFormat, BackendError> {
     backend
         .supported_formats()
         .first()
@@ -20,6 +17,7 @@ pub fn resolve_format(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::r#trait::InvokeParams;
     use crate::error::BackendError;
     use async_trait::async_trait;
 
@@ -33,55 +31,34 @@ mod tests {
             &self.formats
         }
 
+        fn command(&self) -> &str {
+            "mock"
+        }
+
         async fn invoke(
             &self,
             _prompt: &str,
             _format: OutputFormat,
             _streaming: bool,
+            _params: &InvokeParams,
         ) -> Result<String, BackendError> {
             unimplemented!()
         }
     }
 
     #[test]
-    fn explicit_format_overrides_supported() {
-        let def = BackendDef {
-            command: "test".into(),
-            args: vec![],
-            output_format: Some(OutputFormat::Text),
-            streaming: true,
-        };
-        let backend = MockBackend {
-            formats: vec![OutputFormat::Acp, OutputFormat::Json],
-        };
-        assert_eq!(resolve_format(&def, &backend).unwrap(), OutputFormat::Text);
-    }
-
-    #[test]
-    fn none_format_returns_first_supported() {
-        let def = BackendDef {
-            command: "test".into(),
-            args: vec![],
-            output_format: None,
-            streaming: true,
-        };
+    fn returns_first_supported() {
         let backend = MockBackend {
             formats: vec![OutputFormat::Json, OutputFormat::Text],
         };
-        assert_eq!(resolve_format(&def, &backend).unwrap(), OutputFormat::Json);
+        assert_eq!(resolve_format(&backend).unwrap(), OutputFormat::Json);
     }
 
     #[test]
     fn empty_formats_returns_error() {
-        let def = BackendDef {
-            command: "test".into(),
-            args: vec![],
-            output_format: None,
-            streaming: true,
-        };
         let backend = MockBackend { formats: vec![] };
         assert!(matches!(
-            resolve_format(&def, &backend),
+            resolve_format(&backend),
             Err(BackendError::NoSupportedFormats)
         ));
     }

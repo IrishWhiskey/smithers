@@ -15,8 +15,6 @@ pub fn load_config(smithers_dir: &Path) -> Result<Config, ConfigError> {
 mod tests {
     use std::io::Write;
 
-    use crate::config::OutputFormat;
-
     use super::*;
 
     fn write_config(dir: &Path, content: &str) {
@@ -26,164 +24,83 @@ mod tests {
     }
 
     #[test]
-    fn parse_valid_config_with_one_backend() {
+    fn parse_minimal_config() {
         let dir = tempfile::tempdir().unwrap();
         write_config(
             dir.path(),
             r#"
-            max_retries = 3
-
             [backend]
             default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = ["--verbose"]
-            output_format = "text"
-            streaming = false
             "#,
         );
 
         let config = load_config(dir.path()).unwrap();
-        assert_eq!(config.max_retries, 3);
         assert_eq!(config.backend.default, "claude");
-        assert_eq!(config.backend.backends.len(), 1);
-
-        let claude = &config.backend.backends["claude"];
-        assert_eq!(claude.command, "claude");
-        assert_eq!(claude.args, vec!["--verbose"]);
-        assert_eq!(claude.output_format, Some(OutputFormat::Text));
-        assert!(!claude.streaming);
-    }
-
-    #[test]
-    fn parse_config_with_multiple_backends() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-
-            [backend.codex]
-            command = "codex"
-            args = ["--full-auto"]
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
-        assert_eq!(config.backend.backends.len(), 2);
-        assert!(config.backend.backends.contains_key("claude"));
-        assert!(config.backend.backends.contains_key("codex"));
-    }
-
-    #[test]
-    fn parse_config_with_omitted_output_format() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
-        let claude = &config.backend.backends["claude"];
-        assert_eq!(claude.output_format, None);
-    }
-
-    #[test]
-    fn parse_config_with_output_format_text() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-            output_format = "text"
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
-        let claude = &config.backend.backends["claude"];
-        assert_eq!(claude.output_format, Some(OutputFormat::Text));
-    }
-
-    #[test]
-    fn parse_config_with_omitted_streaming_defaults_true() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
-        let claude = &config.backend.backends["claude"];
-        assert!(claude.streaming);
-    }
-
-    #[test]
-    fn parse_config_with_streaming_false() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-            streaming = false
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
-        let claude = &config.backend.backends["claude"];
-        assert!(!claude.streaming);
-    }
-
-    #[test]
-    fn parse_config_with_omitted_max_retries_defaults_five() {
-        let dir = tempfile::tempdir().unwrap();
-        write_config(
-            dir.path(),
-            r#"
-            [backend]
-            default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
-            "#,
-        );
-
-        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.backend.model, None);
         assert_eq!(config.max_retries, 5);
+        assert!(config.backend.custom.is_empty());
     }
 
     #[test]
-    fn parse_config_with_max_retries_ten() {
+    fn parse_config_with_global_model() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            r#"
+            [backend]
+            default = "claude"
+            model = "sonnet"
+            "#,
+        );
+
+        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.backend.model, Some("sonnet".into()));
+    }
+
+    #[test]
+    fn parse_config_with_custom_backend() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            r#"
+            [backend]
+            default = "claude"
+
+            [backend.custom.my-tool]
+            command = "./my-wrapper.sh"
+            invariant_args = ["--batch"]
+            "#,
+        );
+
+        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.backend.custom.len(), 1);
+        let def = &config.backend.custom["my-tool"];
+        assert_eq!(def.command, "./my-wrapper.sh");
+        assert_eq!(def.invariant_args, vec!["--batch"]);
+    }
+
+    #[test]
+    fn parse_config_with_custom_backend_no_invariant_args() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            r#"
+            [backend]
+            default = "my-tool"
+
+            [backend.custom.my-tool]
+            command = "my-ai-cli"
+            "#,
+        );
+
+        let config = load_config(dir.path()).unwrap();
+        let def = &config.backend.custom["my-tool"];
+        assert_eq!(def.command, "my-ai-cli");
+        assert!(def.invariant_args.is_empty());
+    }
+
+    #[test]
+    fn parse_config_with_max_retries_override() {
         let dir = tempfile::tempdir().unwrap();
         write_config(
             dir.path(),
@@ -192,10 +109,6 @@ mod tests {
 
             [backend]
             default = "claude"
-
-            [backend.claude]
-            command = "claude"
-            args = []
             "#,
         );
 

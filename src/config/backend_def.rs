@@ -1,15 +1,10 @@
-use super::output_format::OutputFormat;
-
-fn default_streaming() -> bool {
-    true
-}
-
-#[derive(Debug, serde::Deserialize, PartialEq)]
-pub struct BackendDef {
+/// Definition for a custom (non-built-in) backend.
+///
+/// Known backends (e.g. "claude") have their command and invariant args
+/// baked into code. Custom backends need this explicit definition.
+#[derive(Debug, serde::Deserialize, PartialEq, Clone)]
+pub struct CustomBackendDef {
     pub command: String,
-    pub args: Vec<String>,
     #[serde(default)]
-    pub output_format: Option<OutputFormat>,
-    #[serde(default = "default_streaming")]
-    pub streaming: bool,
+    pub invariant_args: Vec<String>,
 }

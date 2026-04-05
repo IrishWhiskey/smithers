@@ -14,9 +14,68 @@ pub enum Step {
 #[derive(Deserialize, Debug)]
 pub struct AgentStep {
     pub agent: PathBuf,
-    pub backend: Option<String>,
+    #[serde(default)]
+    pub backend: Option<BackendStepConfig>,
     pub max_retries: Option<u32>,
     pub transitions: HashMap<String, String>,
+}
+
+/// Per-step backend configuration.
+///
+/// Supports two TOML forms:
+/// - String: `backend = "codex"` (just picks the backend type)
+/// - Table:  `[steps.x.backend]` with name, model, params
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum BackendStepConfig {
+    /// Just the backend name: `backend = "codex"`
+    Name(String),
+    /// Full override table:
+    /// ```toml
+    /// [steps.x.backend]
+    /// name = "claude"
+    /// model = "opus"
+    /// params = { effort = "high" }
+    /// ```
+    Full(BackendStepOverride),
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+pub struct BackendStepOverride {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub params: HashMap<String, String>,
+}
+
+impl BackendStepConfig {
+    /// Returns the backend name if explicitly set, or None to use the global default.
+    pub fn backend_name(&self) -> Option<&str> {
+        match self {
+            BackendStepConfig::Name(name) => Some(name),
+            BackendStepConfig::Full(full) => full.name.as_deref(),
+        }
+    }
+
+    /// Returns the model override if set.
+    pub fn model(&self) -> Option<&str> {
+        match self {
+            BackendStepConfig::Name(_) => None,
+            BackendStepConfig::Full(full) => full.model.as_deref(),
+        }
+    }
+
+    /// Returns the params map (empty if string-only form).
+    pub fn params(&self) -> &HashMap<String, String> {
+        static EMPTY: std::sync::LazyLock<HashMap<String, String>> =
+            std::sync::LazyLock::new(HashMap::new);
+        match self {
+            BackendStepConfig::Name(_) => &EMPTY,
+            BackendStepConfig::Full(full) => &full.params,
+        }
+    }
 }
 
 #[derive(Deserialize, Debug)]

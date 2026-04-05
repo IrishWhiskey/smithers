@@ -83,10 +83,6 @@ pub enum ValidationError {
     #[error("step name '{0}' is reserved (LOOP_COMPLETE)")]
     ReservedStepName(String),
 
-    // Check 14
-    #[error("backend name '{0}' is reserved (\"default\" conflicts with config flatten)")]
-    ReservedBackendName(String),
-
     // Check 17
     #[error("checkpoint loop '{actual}' does not match workflow '{expected}'")]
     CheckpointLoopMismatch { expected: String, actual: String },

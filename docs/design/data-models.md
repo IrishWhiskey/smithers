@@ -17,18 +17,17 @@ fn default_max_retries() -> u32 { 5 }
 #[derive(Deserialize)]
 struct BackendConfig {
     default: String,
-    #[serde(flatten)]
-    backends: HashMap<String, BackendDef>,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    custom: HashMap<String, CustomBackendDef>,
 }
 
 #[derive(Deserialize)]
-struct BackendDef {
+struct CustomBackendDef {
     command: String,
-    args: Vec<String>,
     #[serde(default)]
-    output_format: Option<OutputFormat>,
-    #[serde(default = "default_streaming")]
-    streaming: bool,
+    invariant_args: Vec<String>,
 }
 
 #[derive(Deserialize, Clone, Copy)]
@@ -38,17 +37,28 @@ enum OutputFormat {
     Json,  // structured JSON output
     Text,  // plain text with last-match signal parsing
 }
-
-fn default_streaming() -> bool { true }
 ```
 
-`output_format` is `Option<OutputFormat>` — when `None`, the backend auto-negotiates by trying the highest-fidelity format the backend supports (ACP > JSON > TEXT). When explicitly set, it forces that format, acting as a "downgrade" toggle for backends that support a higher-fidelity mode but where the user prefers a simpler one.
+The config is minimal for known backends — just `default` and optionally `model`. Known backends (e.g., `"claude"`) have their command and invariant args baked into code, so users don't need to configure them.
 
-`streaming` defaults to `true`. When set to `false`, Smithers buffers the full backend output before displaying it, rather than streaming line-by-line to the terminal. This is useful for backends that produce garbled output when streamed, or when the user prefers to see the complete response at once.
+Custom backends are defined under `[backend.custom.<name>]` with a `command` and optional `invariant_args`.
 
-The `#[serde(flatten)]` on `backends` allows the TOML to use `[backend.claude]` sections naturally, while the `default` field lives at the `[backend]` level.
+`model` at the `[backend]` level is the global default model for all steps. Per-step overrides take precedence.
 
-**Caveat**: Because `#[serde(flatten)]` merges all remaining keys into `backends`, a backend named `"default"` conflicts with the `default` field. In practice TOML rejects a key that is both a string and a table, so this would surface as a parse error rather than silent data loss. Validation still rejects `"default"` as a backend name (check #14) as a defensive measure with a clearer error message.
+Example `config.toml`:
+
+```toml
+[backend]
+default = "claude"
+model = "sonnet"          # optional global default
+
+max_retries = 5
+
+# Only needed for custom (non-built-in) backends:
+# [backend.custom.my-tool]
+# command = "./my-wrapper.sh"
+# invariant_args = ["--batch"]
+```
 
 ---
 
@@ -81,7 +91,7 @@ struct Workflow {
     name: String,
     entry: String,
     max_iterations: u32,
-    steps: HashMap<String, Step>,
+    steps: IndexMap<String, Step>,
 }
 
 #[derive(Deserialize)]
@@ -94,9 +104,23 @@ enum Step {
 #[derive(Deserialize)]
 struct AgentStep {
     agent: PathBuf,
-    backend: Option<String>,
+    backend: Option<BackendStepConfig>,
     max_retries: Option<u32>,
     transitions: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum BackendStepConfig {
+    Name(String),
+    Full(BackendStepOverride),
+}
+
+#[derive(Deserialize)]
+struct BackendStepOverride {
+    name: Option<String>,
+    model: Option<String>,
+    params: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +129,30 @@ struct HookStep {
     transitions: IndexMap<String, String>,
 }
 ```
+
+### Per-Step Backend Configuration
+
+The `backend` field on `AgentStep` supports two TOML forms via an untagged enum:
+
+**String form** — just selects the backend type:
+```toml
+[steps.designer]
+agent = "agents/designer.md"
+backend = "codex"
+```
+
+**Table form** — full override with model and params:
+```toml
+[steps.designer]
+agent = "agents/designer.md"
+
+[steps.designer.backend]
+name = "claude"              # optional, defaults to config.backend.default
+model = "opus"               # overrides config.backend.model
+params = { effort = "high" } # backend-specific key-value pairs
+```
+
+Resolution order for model: step.backend.model > config.backend.model > none.
 
 `max_retries` is `Option<u32>` on the step — when omitted in the loop TOML, the engine falls back to `Config.max_retries` (which itself defaults to 5). This allows a global default in `config.toml` with per-step overrides in the loop TOML.
 

@@ -3,15 +3,30 @@
 ## Backend Trait
 
 ```rust
+#[derive(Debug, Clone, Default)]
+struct InvokeParams {
+    model: Option<String>,
+    params: HashMap<String, String>,
+}
+
 #[async_trait]
 trait Backend: Send + Sync {
     /// The output formats this backend supports, in order of preference.
     fn supported_formats(&self) -> &[OutputFormat];
 
-    /// Invoke the backend with the given prompt.
+    /// The command name for this backend (for validation / PATH checks).
+    fn command(&self) -> &str;
+
+    /// Invoke the backend with the given prompt and per-step parameters.
     /// If streaming is enabled, streams raw output to stdout in real-time.
     /// Returns the full captured output for signal parsing.
-    async fn invoke(&self, prompt: &str, format: OutputFormat, streaming: bool) -> Result<String, BackendError>;
+    async fn invoke(
+        &self,
+        prompt: &str,
+        format: OutputFormat,
+        streaming: bool,
+        params: &InvokeParams,
+    ) -> Result<String, BackendError>;
 }
 ```
 
@@ -19,12 +34,45 @@ The engine needs dynamic dispatch (`Box<dyn Backend>`) because different steps c
 
 ---
 
+## Per-Step Parameters
+
+Backend parameters are resolved per-step using a layered config with the resolution order: **step > global config > backend impl defaults**.
+
+```rust
+InvokeParams {
+    model: step.backend.model OR config.backend.model OR None,
+    params: step.backend.params OR empty,
+}
+```
+
+`model` is a first-class field because every AI CLI has it. All other backend-specific tunables (e.g., `effort` for Claude Code) go through the `params` key-value map. Each backend implementation translates params to its own CLI flags — `ClaudeCodeBackend` maps `effort = "high"` to `--effort high`, a `CustomBackend` uses `--<key> <value>` by convention.
+
+This avoids the combinatorial explosion of defining separate backend entries for every model/effort combination, while keeping the schema stable across backends.
+
+---
+
+## Invariant Args
+
+Known backends bake their structurally required args into code. These are args that Smithers requires for correct operation — the user never configures them:
+
+| Backend | Invariant Args | Why |
+|---------|---------------|-----|
+| **Claude Code** | `--dangerously-skip-permissions` | Required for autonomous operation |
+| **Claude Code** | `--print` or `--output-format` | Controlled by output format negotiation |
+
+Custom backends define their invariant args in `config.toml`:
+
+```toml
+[backend.custom.my-tool]
+command = "./my-wrapper.sh"
+invariant_args = ["--batch", "--no-interactive"]
+```
+
+---
+
 ## Output Format Negotiation
 
-Backends declare their supported output formats via `supported_formats()`. The engine resolves the effective format as follows:
-
-1. If the backend definition has `output_format` explicitly set, use that format (the "downgrade" toggle)
-2. Otherwise, use the first format from `supported_formats()` that the backend supports — backends list formats in their own preference order, and Smithers picks the best one
+Backends declare their supported output formats via `supported_formats()`. The engine resolves the effective format by picking the first format from the backend's list.
 
 The three formats, in order of fidelity:
 
@@ -36,7 +84,7 @@ The three formats, in order of fidelity:
 
 ACP is the highest-fidelity format because it provides structured metadata alongside the signal, enabling future features like cost tracking and timing analysis. JSON is a middle ground — structured output without the full ACP envelope. TEXT is the simplest and most universal — any CLI that prints to stdout works.
 
-**v1 simplification**: For v1 (Claude Code only), Smithers uses the first format the backend reports as supported (which will likely be ACP). The full negotiation logic and downgrade toggle are designed now but will only be exercised once multiple backends or explicit `output_format` overrides are configured post-v1.
+Custom backends default to TEXT-only, since we cannot assume they support structured formats.
 
 ---
 
@@ -46,45 +94,57 @@ When `streaming = true` (the default), backend output is streamed line-by-line t
 
 ---
 
-## Supported Backends
+## Known vs Custom Backends
 
-**v1 ships with Claude Code only.** The backends below are designed here so the trait and output format negotiation accommodate them from the start, but only Claude Code will be implemented in v1. Post-v1, adding a new backend requires only implementing the trait in a new file within `src/backend/` and registering it in the backend factory.
+**Known backends** (e.g., `"claude"`) are registered in the factory. They:
+- Bake in their own command name and invariant args
+- Translate `model` and `params` to backend-specific CLI flags
+- Declare their supported output formats
+- Require zero user configuration beyond being selected
+
+**Custom backends** are user-defined in `config.toml` under `[backend.custom.<name>]`. They:
+- Specify `command` and optional `invariant_args`
+- Translate `model` to `--model <value>` by convention
+- Translate `params` to `--<key> <value>` by convention
+- Default to TEXT-only output format
+
+To add a new known backend, implement the `Backend` trait in a new file within `src/backend/` and register it in the factory.
+
+### Supported Known Backends
+
+**v1 ships with Claude Code only.** The backends below are designed here so the trait and output format negotiation accommodate them from the start, but only Claude Code will be implemented in v1.
 
 | Backend | CLI Command | Supported Formats | Notes |
 |---------|-------------|-------------------|-------|
 | **Claude Code** | `claude` | ACP, JSON, TEXT | `--print` for text mode, `--output-format json` for JSON, ACP via `--output-format stream-json` |
-| **Aider** | `aider` | TEXT | LLM-powered coding assistant, plain text output |
-| **Goose** | `goose` | TEXT | AI coding agent by Block |
-| **OpenHands** | `openhands` | TEXT | Open-source coding agent (formerly OpenDevin) |
-| **ForgeCode** | `forgecode` | ACP, JSON, TEXT | AI coding agent with ACP support |
-| **Opencode** | `opencode` | TEXT | Terminal-based AI coding tool |
-| **Oh-my-pi** | `oh-my-pi` | TEXT | Raspberry Pi-focused AI assistant |
-| **Pi** | `pi` | TEXT | AI assistant CLI |
-| **Antigravity ACP** | `antigravity` | ACP | ACP-native agent (ACP-only) |
 
-Each backend is implemented as a separate subdirectory within `src/backend/` (e.g., `claude_code/`, `aider/`, `goose/`). All backends share the same `Backend` trait — the engine is backend-agnostic.
+Post-v1 candidates: Codex, Aider, Goose, Cursor CLI, ForgeCode, and others.
 
 ---
 
 ## Claude Code Implementation
 
 ```rust
-struct ClaudeCodeBackend {
-    command: String,    // e.g. "claude"
-    args: Vec<String>,  // e.g. ["--print"]
-}
+#[derive(Debug, Default)]
+struct ClaudeCodeBackend;
 ```
+
+`ClaudeCodeBackend` has no configuration fields — all args are computed at invocation time:
+
+1. **Invariant args**: `--dangerously-skip-permissions` (always)
+2. **Format args**: `--print` (text), `--output-format json` (JSON), `--output-format stream-json` (ACP)
+3. **Model**: `--model <model>` if set in `InvokeParams`
+4. **Params**: `--<key> <value>` for each entry (e.g., `--effort high`)
 
 `invoke()` does the following:
 
-1. Spawn the process via `tokio::process::Command` with the prompt passed on **stdin** (piped)
-2. Stream stdout line-by-line: write each line to the terminal **and** append to an internal buffer
-3. Wait for the process to exit
-4. If the process was killed by a signal (no exit code), return `BackendError::ProcessKilled`
-5. On non-zero exit code, return `BackendError::ProcessFailed`
-6. On success, return the full buffered output
-
-On Unix, `ExitStatus::code()` returns `None` when the process was killed by a signal (SIGKILL, SIGTERM, etc.). This case must be handled distinctly from a non-zero exit — it typically indicates an external kill, not a backend logic failure.
+1. Build the full argument list from invariant args + format + params
+2. Spawn the process via `tokio::process::Command` with the prompt passed on **stdin** (piped)
+3. Stream stdout line-by-line: write each line to the terminal **and** append to an internal buffer
+4. Wait for the process to exit
+5. If the process was killed by a signal (no exit code), return `BackendError::ProcessKilled`
+6. On non-zero exit code, return `BackendError::ProcessFailed`
+7. On success, return the full buffered output
 
 ### Prompt Delivery
 
@@ -97,7 +157,7 @@ The child process's stdout is set to `Stdio::piped()`. A read loop consumes stdo
 ```
   smithers process
   ┌──────────────────────────────────────┐
-  │  spawn claude --print                │
+  │  spawn claude --dangerously-skip-permissions --print --model opus --effort high
   │       stdin  <── prompt              │
   │       stdout ──┬──> terminal         │  (real-time)
   │                └──> buffer           │  (for signal parsing)
