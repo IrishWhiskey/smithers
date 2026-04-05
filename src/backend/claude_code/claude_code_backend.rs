@@ -28,7 +28,7 @@ impl ClaudeCodeBackend {
     /// Format-dependent args:
     /// - Text: `--print`
     /// - JSON: `--output-format json`
-    /// - ACP:  `--output-format stream-json`
+    /// - ACP:  `--print --verbose --output-format stream-json`
     ///
     /// Per-step overrides:
     /// - `--model <model>` if model is set
@@ -49,6 +49,8 @@ impl ClaudeCodeBackend {
                 args.push("json".to_string());
             }
             OutputFormat::Acp => {
+                args.push("--print".to_string());
+                args.push("--verbose".to_string());
                 args.push("--output-format".to_string());
                 args.push("stream-json".to_string());
             }
@@ -153,6 +155,18 @@ mod tests {
         assert!(args.contains(&"--dangerously-skip-permissions".to_string()));
         assert!(args.contains(&"--print".to_string()));
         assert!(!args.contains(&"--model".to_string()));
+    }
+
+    #[test]
+    fn build_args_acp_format_includes_print_and_verbose() {
+        let backend = ClaudeCodeBackend::new();
+        let params = InvokeParams::default();
+
+        let args = backend.build_args(OutputFormat::Acp, &params);
+        assert!(args.contains(&"--print".to_string()));
+        assert!(args.contains(&"--verbose".to_string()));
+        assert!(args.contains(&"--output-format".to_string()));
+        assert!(args.contains(&"stream-json".to_string()));
     }
 
     #[test]
