@@ -44,7 +44,7 @@ mod tests {
     fn minimal_config() -> Config {
         Config {
             backend: BackendConfig {
-                default: "claude".into(),
+                name: "claude".into(),
                 model: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
@@ -64,7 +64,7 @@ mod tests {
         );
         Config {
             backend: BackendConfig {
-                default: "claude".into(),
+                name: "claude".into(),
                 model: None,
                 params: HashMap::new(),
                 custom,

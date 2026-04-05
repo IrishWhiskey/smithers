@@ -68,26 +68,26 @@ fn validate_workflow_structure(workflow: &Workflow, errors: &mut Vec<ValidationE
 
 /// Check 9: default backend can be resolved (known or custom).
 fn validate_default_backend(config: &Config, errors: &mut Vec<ValidationError>) {
-    if !is_valid_backend(&config.backend.default, config) {
+    if !is_valid_backend(&config.backend.name, config) {
         errors.push(ValidationError::DefaultBackendNotDefined(
-            config.backend.default.clone(),
+            config.backend.name.clone(),
         ));
         return;
     }
 
     // Check 11: default backend CLI is in PATH.
-    match create_backend(&config.backend.default, config) {
+    match create_backend(&config.backend.name, config) {
         Ok(backend) => {
             if !is_command_in_path(backend.command()) {
                 errors.push(ValidationError::BackendCliNotFound {
-                    backend: config.backend.default.clone(),
+                    backend: config.backend.name.clone(),
                     command: backend.command().to_string(),
                 });
             }
         }
         Err(_) => {
             errors.push(ValidationError::DefaultBackendNotDefined(
-                config.backend.default.clone(),
+                config.backend.name.clone(),
             ));
         }
     }
@@ -337,7 +337,7 @@ mod tests {
     fn valid_config() -> Config {
         Config {
             backend: BackendConfig {
-                default: "claude".into(),
+                name: "claude".into(),
                 model: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
@@ -358,7 +358,7 @@ mod tests {
         );
         Config {
             backend: BackendConfig {
-                default: name.into(),
+                name: name.into(),
                 model: None,
                 params: HashMap::new(),
                 custom,
@@ -715,7 +715,7 @@ mod tests {
 
         let config = Config {
             backend: BackendConfig {
-                default: "nonexistent_backend".into(),
+                name: "nonexistent_backend".into(),
                 model: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),

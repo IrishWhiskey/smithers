@@ -66,7 +66,7 @@ Each module's `mod.rs` re-exports public items from its sibling files so externa
 
 - **`loop` is a Rust keyword**: The loop/workflow module is `workflow/`, not `loop/`.
 - **`#[serde(untagged)]` on `Step` enum**: Serde distinguishes agent vs hook steps by presence of `agent` or `hook` key — field ordering matters.
-- **`#[serde(flatten)]` on `BackendConfig`**: Allows `[backend.claude]` sections in TOML while `default` lives at the `[backend]` level.
+- **`#[serde(flatten)]` on `BackendConfig`**: Allows `[backend.claude]` sections in TOML while `name` lives at the `[backend]` level.
 - **IndexMap for hook transitions**: Hook exit-code-to-signal mapping depends on TOML key declaration order. Use `IndexMap`, not `HashMap`.
 - **Signal parsing is last-match**: Scan output lines in reverse — agents reason about signals before emitting one.
 - **Atomic checkpoint writes**: Write to temp file, then rename. Prevents corruption on kill.

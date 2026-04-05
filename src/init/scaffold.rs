@@ -124,7 +124,7 @@ mod tests {
         init(tmp.path()).unwrap();
 
         let config = crate::config::load_config(&tmp.path().join(".smithers")).unwrap();
-        assert_eq!(config.backend.default, "claude");
+        assert_eq!(config.backend.name, "claude");
         assert_eq!(config.max_retries, 5);
     }
 

@@ -4,7 +4,7 @@ use super::backend_def::CustomBackendDef;
 
 #[derive(Debug, serde::Deserialize, PartialEq)]
 pub struct BackendConfig {
-    pub default: String,
+    pub name: String,
     #[serde(default)]
     pub model: Option<String>,
     #[serde(default)]

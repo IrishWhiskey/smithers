@@ -17,7 +17,7 @@ pub fn write_config(smithers_dir: &Path, backend_command: &str, max_retries: u32
         r#"max_retries = {max_retries}
 
 [backend]
-default = "mock"
+name = "mock"
 
 [backend.custom.mock]
 command = "{backend_command}"

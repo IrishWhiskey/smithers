@@ -30,12 +30,12 @@ mod tests {
             dir.path(),
             r#"
             [backend]
-            default = "claude"
+            name = "claude"
             "#,
         );
 
         let config = load_config(dir.path()).unwrap();
-        assert_eq!(config.backend.default, "claude");
+        assert_eq!(config.backend.name, "claude");
         assert_eq!(config.backend.model, None);
         assert_eq!(config.max_retries, 5);
         assert!(config.backend.custom.is_empty());
@@ -48,7 +48,7 @@ mod tests {
             dir.path(),
             r#"
             [backend]
-            default = "claude"
+            name = "claude"
             model = "sonnet"
             "#,
         );
@@ -64,7 +64,7 @@ mod tests {
             dir.path(),
             r#"
             [backend]
-            default = "claude"
+            name = "claude"
 
             [backend.custom.my-tool]
             command = "./my-wrapper.sh"
@@ -86,7 +86,7 @@ mod tests {
             dir.path(),
             r#"
             [backend]
-            default = "my-tool"
+            name = "my-tool"
 
             [backend.custom.my-tool]
             command = "my-ai-cli"
@@ -108,7 +108,7 @@ mod tests {
             max_retries = 10
 
             [backend]
-            default = "claude"
+            name = "claude"
             "#,
         );
 

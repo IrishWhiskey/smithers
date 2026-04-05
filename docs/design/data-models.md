@@ -16,7 +16,7 @@ fn default_max_retries() -> u32 { 5 }
 
 #[derive(Deserialize)]
 struct BackendConfig {
-    default: String,
+    name: String,
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
@@ -39,7 +39,7 @@ enum OutputFormat {
 }
 ```
 
-The config is minimal for known backends — just `default` and optionally `model`. Known backends (e.g., `"claude"`) have their command and invariant args baked into code, so users don't need to configure them.
+The config is minimal for known backends — just `name` and optionally `model`. Known backends (e.g., `"claude"`) have their command and invariant args baked into code, so users don't need to configure them.
 
 Custom backends are defined under `[backend.custom.<name>]` with a `command` and optional `invariant_args`.
 
@@ -49,7 +49,7 @@ Example `config.toml`:
 
 ```toml
 [backend]
-default = "claude"
+name = "claude"
 model = "sonnet"          # optional global default
 
 max_retries = 5
@@ -147,7 +147,7 @@ backend = "codex"
 agent = "agents/designer.md"
 
 [steps.designer.backend]
-name = "claude"              # optional, defaults to config.backend.default
+name = "claude"              # optional, defaults to config.backend.name
 model = "opus"               # overrides config.backend.model
 params = { effort = "high" } # backend-specific key-value pairs
 ```

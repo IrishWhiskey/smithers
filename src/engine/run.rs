@@ -58,7 +58,7 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
         .backend
         .as_ref()
         .and_then(|b| b.backend_name())
-        .unwrap_or(&config.backend.default)
+        .unwrap_or(&config.backend.name)
 }
 
 /// Build InvokeParams for an agent step, merging step overrides with global defaults.
@@ -369,7 +369,7 @@ mod tests {
         );
         Config {
             backend: BackendConfig {
-                default: "mock".to_string(),
+                name: "mock".to_string(),
                 model: None,
                 params: HashMap::new(),
                 custom,
