@@ -11,7 +11,7 @@
 
 docs/
 ├── PRD.md               # Product requirements document
-├── DESIGN.md            # Architecture and design document
+├── design/              # Architecture and design documents
 └── local/               # Ephemeral working documents (gitignored)
 ```
 
