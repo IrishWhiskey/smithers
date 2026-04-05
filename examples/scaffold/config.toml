@@ -1,0 +1,11 @@
+[backend]
+default = "claude"
+
+[backend.claude]
+command = "claude"
+args = ["--print"]
+# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
+# streaming = false          # Optional: disable streaming (default: true)
+
+# Global default for agent step retries (overridable per-step in loop TOML)
+max_retries = 5

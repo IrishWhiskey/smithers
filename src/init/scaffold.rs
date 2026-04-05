@@ -3,55 +3,17 @@ use std::path::Path;
 
 use crate::error::SmithersError;
 
-const CONFIG_TOML: &str = r#"[backend]
-default = "claude"
+const CONFIG_TOML: &str = include_str!("../../examples/scaffold/config.toml");
+const GITIGNORE: &str = include_str!("../../examples/scaffold/.gitignore");
 
-[backend.claude]
-command = "claude"
-args = ["--print"]
-# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
-# streaming = false          # Optional: disable streaming (default: true)
+const AGENT_DESIGNER: &str = include_str!("../../examples/scaffold/agents/designer.md");
+const AGENT_DESIGN_REVIEWER: &str =
+    include_str!("../../examples/scaffold/agents/design_reviewer.md");
+const AGENT_DEVELOPER: &str = include_str!("../../examples/scaffold/agents/developer.md");
+const AGENT_DOCUMENTER: &str = include_str!("../../examples/scaffold/agents/documenter.md");
+const AGENT_REVIEWER: &str = include_str!("../../examples/scaffold/agents/reviewer.md");
 
-# Global default for agent step retries (overridable per-step in loop TOML)
-max_retries = 5
-"#;
-
-const AGENT_EXAMPLE: &str = r#"---
-name: example
-description: An example agent that greets the user
-outputs:
-  DONE: The greeting has been delivered.
----
-
-# Instructions
-
-Say hello and introduce yourself as a Smithers example agent.
-"#;
-
-const LOOP_EXAMPLE: &str = r#"name = "example"
-entry = "greet"
-max_iterations = 5
-
-[steps.greet]
-agent = "agents/example.md"
-
-[steps.greet.transitions]
-DONE = "check"
-
-[steps.check]
-hook = "hooks/example.sh"
-
-[steps.check.transitions]
-PASS = "LOOP_COMPLETE"
-FAIL = "greet"
-"#;
-
-const HOOK_EXAMPLE: &str = r#"#!/usr/bin/env bash
-echo "Hook executed successfully"
-exit 0
-"#;
-
-const GITIGNORE: &str = "features/\n";
+const LOOP_SIMPLE: &str = include_str!("../../examples/scaffold/loops/simple.toml");
 
 pub fn init(target_dir: &Path) -> Result<(), SmithersError> {
     let smithers_dir = target_dir.join(".smithers");
@@ -65,27 +27,21 @@ pub fn init(target_dir: &Path) -> Result<(), SmithersError> {
     fs::create_dir_all(smithers_dir.join("loops"))?;
     fs::create_dir_all(smithers_dir.join("hooks"))?;
 
-    // Write files.
+    // Write config.
     fs::write(smithers_dir.join("config.toml"), CONFIG_TOML)?;
-    fs::write(
-        smithers_dir.join("agents").join("example.md"),
-        AGENT_EXAMPLE,
-    )?;
-    fs::write(
-        smithers_dir.join("loops").join("example.toml"),
-        LOOP_EXAMPLE,
-    )?;
 
-    let hook_path = smithers_dir.join("hooks").join("example.sh");
-    fs::write(&hook_path, HOOK_EXAMPLE)?;
+    // Write agents.
+    let agents_dir = smithers_dir.join("agents");
+    fs::write(agents_dir.join("designer.md"), AGENT_DESIGNER)?;
+    fs::write(agents_dir.join("design_reviewer.md"), AGENT_DESIGN_REVIEWER)?;
+    fs::write(agents_dir.join("developer.md"), AGENT_DEVELOPER)?;
+    fs::write(agents_dir.join("documenter.md"), AGENT_DOCUMENTER)?;
+    fs::write(agents_dir.join("reviewer.md"), AGENT_REVIEWER)?;
 
-    // Mark hook executable on Unix.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&hook_path, fs::Permissions::from_mode(0o755))?;
-    }
+    // Write loop.
+    fs::write(smithers_dir.join("loops").join("simple.toml"), LOOP_SIMPLE)?;
 
+    // Write .gitignore.
     fs::write(smithers_dir.join(".gitignore"), GITIGNORE)?;
 
     Ok(())
@@ -103,9 +59,13 @@ mod tests {
 
         let smithers = tmp.path().join(".smithers");
         assert!(smithers.join("config.toml").is_file());
-        assert!(smithers.join("agents").join("example.md").is_file());
-        assert!(smithers.join("loops").join("example.toml").is_file());
-        assert!(smithers.join("hooks").join("example.sh").is_file());
+        assert!(smithers.join("agents").join("designer.md").is_file());
+        assert!(smithers.join("agents").join("design_reviewer.md").is_file());
+        assert!(smithers.join("agents").join("developer.md").is_file());
+        assert!(smithers.join("agents").join("documenter.md").is_file());
+        assert!(smithers.join("agents").join("reviewer.md").is_file());
+        assert!(smithers.join("loops").join("simple.toml").is_file());
+        assert!(smithers.join("hooks").is_dir());
         assert!(smithers.join(".gitignore").is_file());
     }
 
@@ -136,8 +96,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         init(tmp.path()).unwrap();
 
-        let content = fs::read_to_string(tmp.path().join(".smithers/agents/example.md")).unwrap();
-        assert_eq!(content, AGENT_EXAMPLE);
+        let content = fs::read_to_string(tmp.path().join(".smithers/agents/designer.md")).unwrap();
+        assert_eq!(content, AGENT_DESIGNER);
     }
 
     #[test]
@@ -145,30 +105,8 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         init(tmp.path()).unwrap();
 
-        let content = fs::read_to_string(tmp.path().join(".smithers/loops/example.toml")).unwrap();
-        assert_eq!(content, LOOP_EXAMPLE);
-    }
-
-    #[test]
-    fn init_writes_correct_hook_content() {
-        let tmp = TempDir::new().unwrap();
-        init(tmp.path()).unwrap();
-
-        let content = fs::read_to_string(tmp.path().join(".smithers/hooks/example.sh")).unwrap();
-        assert_eq!(content, HOOK_EXAMPLE);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn init_hook_is_executable() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let tmp = TempDir::new().unwrap();
-        init(tmp.path()).unwrap();
-
-        let meta = fs::metadata(tmp.path().join(".smithers/hooks/example.sh")).unwrap();
-        let mode = meta.permissions().mode();
-        assert_eq!(mode & 0o755, 0o755, "hook should be executable");
+        let content = fs::read_to_string(tmp.path().join(".smithers/loops/simple.toml")).unwrap();
+        assert_eq!(content, LOOP_SIMPLE);
     }
 
     #[test]
@@ -191,14 +129,26 @@ mod tests {
     }
 
     #[test]
-    fn init_agent_parses_correctly() {
+    fn init_agents_parse_correctly() {
         let tmp = TempDir::new().unwrap();
         init(tmp.path()).unwrap();
 
-        let content = fs::read_to_string(tmp.path().join(".smithers/agents/example.md")).unwrap();
-        let agent = crate::agent::parse_agent(&content).unwrap();
-        assert_eq!(agent.name, "example");
-        assert!(agent.outputs.contains_key("DONE"));
+        let agents_dir = tmp.path().join(".smithers/agents");
+        for name in [
+            "designer.md",
+            "design_reviewer.md",
+            "developer.md",
+            "documenter.md",
+            "reviewer.md",
+        ] {
+            let content = fs::read_to_string(agents_dir.join(name)).unwrap();
+            let agent = crate::agent::parse_agent(&content).unwrap();
+            assert!(
+                !agent.outputs.is_empty(),
+                "agent {} should have at least one output",
+                name
+            );
+        }
     }
 
     #[test]
@@ -207,9 +157,11 @@ mod tests {
         init(tmp.path()).unwrap();
 
         let workflow =
-            crate::workflow::load_workflow(&tmp.path().join(".smithers/loops/example.toml"))
+            crate::workflow::load_workflow(&tmp.path().join(".smithers/loops/simple.toml"))
                 .unwrap();
-        assert_eq!(workflow.name, "example");
-        assert_eq!(workflow.entry, "greet");
+        assert_eq!(workflow.name, "simple");
+        assert_eq!(workflow.entry, "designer");
+        assert_eq!(workflow.max_iterations, 50);
+        assert_eq!(workflow.steps.len(), 5);
     }
 }

@@ -10,7 +10,7 @@ use smithers::workflow::load_workflow;
 #[derive(Parser, Debug)]
 #[command(name = "smithers")]
 enum Cli {
-    /// Scaffold a new .smithers/ directory with examples
+    /// Scaffold a new .smithers/ directory with agents and loop
     Init,
     /// Run a workflow loop
     Run {
@@ -43,9 +43,7 @@ async fn main() {
             };
             match smithers::init::init(&cwd) {
                 Ok(()) => {
-                    eprintln!(
-                        "created .smithers/ directory with example config, agent, loop, and hook"
-                    );
+                    eprintln!("created .smithers/ directory with config, agents, and loop");
                     0
                 }
                 Err(e) => {

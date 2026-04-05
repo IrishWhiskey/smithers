@@ -715,7 +715,7 @@ fn init_scaffolds_valid_structure() {
 
     let sd = tmp.path().join(".smithers");
     let config = load_config(&sd).unwrap();
-    let workflow = load_workflow(&sd.join("loops/example.toml")).unwrap();
+    let workflow = load_workflow(&sd.join("loops/simple.toml")).unwrap();
 
     let vr = validate(&config, &workflow, &sd, None);
     // The only acceptable error is BackendCliNotFound (claude not in PATH).

@@ -1,0 +1,36 @@
+name = "simple"
+description = "Design -> design review -> implement -> code review -> document. Loops back on revision requests."
+entry = "designer"
+max_iterations = 50
+
+[steps.designer]
+agent = "agents/designer.md"
+
+[steps.designer.transitions]
+DESIGN_DONE = "design_reviewer"
+
+[steps.design_reviewer]
+agent = "agents/design_reviewer.md"
+
+[steps.design_reviewer.transitions]
+APPROVED = "developer"
+NEEDS_REVISION = "designer"
+
+[steps.developer]
+agent = "agents/developer.md"
+
+[steps.developer.transitions]
+DONE = "reviewer"
+
+[steps.reviewer]
+agent = "agents/reviewer.md"
+
+[steps.reviewer.transitions]
+APPROVED = "documenter"
+NEEDS_FIXES = "developer"
+
+[steps.documenter]
+agent = "agents/documenter.md"
+
+[steps.documenter.transitions]
+DONE = "LOOP_COMPLETE"
