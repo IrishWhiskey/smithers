@@ -51,7 +51,11 @@ fn format_assistant(value: &Value) -> Option<String> {
             }
             "tool_use" => {
                 if let Some(name) = block.get("name").and_then(|n| n.as_str()) {
-                    output.push_str(&format!("> {name}\n"));
+                    let subject = extract_tool_subject(block);
+                    match subject {
+                        Some(s) => output.push_str(&format!("> {name} {s}\n")),
+                        None => output.push_str(&format!("> {name}\n")),
+                    }
                 }
             }
             _ => {}
@@ -63,6 +67,22 @@ fn format_assistant(value: &Value) -> Option<String> {
     } else {
         Some(output)
     }
+}
+
+/// Extracts a human-readable subject from a tool_use input object.
+///
+/// Checks common input field names (`file_path`, `command`, `pattern`, `path`)
+/// and returns the first match. For multi-line values (e.g. long bash commands),
+/// only the first line is returned.
+fn extract_tool_subject(block: &Value) -> Option<String> {
+    let input = block.get("input")?;
+    for key in &["file_path", "command", "pattern", "path"] {
+        if let Some(val) = input.get(key).and_then(|v| v.as_str()) {
+            let first_line = val.lines().next().unwrap_or(val);
+            return Some(first_line.to_string());
+        }
+    }
+    None
 }
 
 /// Extracts a summary line from a result message.
@@ -101,7 +121,34 @@ mod tests {
     }
 
     #[test]
-    fn tool_use_shows_name() {
+    fn tool_use_shows_name_with_file_path() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"123","input":{"file_path":"src/main.rs"}}]}}"#;
+        assert_eq!(
+            format_acp_line(line),
+            Some("> Read src/main.rs\n".to_string())
+        );
+    }
+
+    #[test]
+    fn tool_use_shows_name_with_command() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","id":"123","input":{"command":"cargo test"}}]}}"#;
+        assert_eq!(
+            format_acp_line(line),
+            Some("> Bash cargo test\n".to_string())
+        );
+    }
+
+    #[test]
+    fn tool_use_multiline_command_shows_first_line() {
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","id":"123","input":{"command":"echo hello\necho world"}}]}}"#;
+        assert_eq!(
+            format_acp_line(line),
+            Some("> Bash echo hello\n".to_string())
+        );
+    }
+
+    #[test]
+    fn tool_use_empty_input_shows_name_only() {
         let line = r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Read","id":"123","input":{}}]}}"#;
         assert_eq!(format_acp_line(line), Some("> Read\n".to_string()));
     }
@@ -165,7 +212,10 @@ mod tests {
 
     #[test]
     fn multiple_content_blocks() {
-        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","name":"Bash","id":"1","input":{}}]}}"#;
-        assert_eq!(format_acp_line(line), Some("Hello\n> Bash\n".to_string()));
+        let line = r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"},{"type":"tool_use","name":"Bash","id":"1","input":{"command":"ls"}}]}}"#;
+        assert_eq!(
+            format_acp_line(line),
+            Some("Hello\n> Bash ls\n".to_string())
+        );
     }
 }
