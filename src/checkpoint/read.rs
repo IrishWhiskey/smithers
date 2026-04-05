@@ -57,7 +57,7 @@ iteration = 7
         let checkpoint = read_checkpoint(dir.path()).unwrap();
         assert_eq!(checkpoint.loop_name, "tdd");
         assert_eq!(checkpoint.current_step, "run-tests");
-        assert_eq!(checkpoint.last_signal, "pass");
+        assert_eq!(checkpoint.last_output, "pass");
         assert_eq!(checkpoint.iteration, 7);
     }
 
@@ -67,7 +67,7 @@ iteration = 7
         let original = Checkpoint {
             loop_name: "review".into(),
             current_step: "lint".into(),
-            last_signal: "clean".into(),
+            last_output: "clean".into(),
             iteration: 3,
         };
 

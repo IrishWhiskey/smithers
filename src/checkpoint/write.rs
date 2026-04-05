@@ -24,7 +24,7 @@ mod tests {
         Checkpoint {
             loop_name: "tdd".into(),
             current_step: "run-tests".into(),
-            last_signal: "pass".into(),
+            last_output: "pass".into(),
             iteration: 7,
         }
     }
@@ -55,7 +55,6 @@ mod tests {
         assert!(content.contains("loop = "));
         assert!(content.contains("last_output = "));
         assert!(!content.contains("loop_name"));
-        assert!(!content.contains("last_signal"));
     }
 
     #[test]

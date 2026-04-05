@@ -11,6 +11,9 @@ pub enum BackendError {
     #[error("unsupported backend: '{name}'")]
     UnsupportedBackend { name: String },
 
+    #[error("backend supports no output formats")]
+    NoSupportedFormats,
+
     #[error("I/O error: {0}")]
     Io(#[from] io::Error),
 }

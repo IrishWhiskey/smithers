@@ -75,7 +75,7 @@ FAIL = "code"
     let vr = validate(&config, &workflow, &sd, None);
     assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
@@ -118,11 +118,11 @@ DONE = "LOOP_COMPLETE"
     let vr = validate(&config, &workflow, &sd, None);
     assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_signal, "DONE");
+    assert_eq!(cp.last_output, "DONE");
     assert_eq!(cp.iteration, 1);
 }
 
@@ -177,11 +177,11 @@ FAIL = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/retry-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_signal, "PASS");
+    assert_eq!(cp.last_output, "PASS");
 }
 
 /// Mock backend always emits invalid output. Verify abort with MaxRetries.
@@ -218,7 +218,7 @@ FAIL = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/retry-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(
         matches!(
             result,
@@ -264,7 +264,7 @@ PASS = "work"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/infinite.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(
         matches!(result, Err(SmithersError::MaxIterations { max: 3 })),
         "expected MaxIterations, got: {result:?}"
@@ -320,7 +320,7 @@ FAIL = "step_b"
         &Checkpoint {
             loop_name: "resume-loop".to_string(),
             current_step: "step_a".to_string(),
-            last_signal: "PASS".to_string(),
+            last_output: "PASS".to_string(),
             iteration: 1,
         },
     )
@@ -330,49 +330,27 @@ FAIL = "step_b"
     let workflow = load_workflow(&sd.join("loops/resume-loop.toml")).unwrap();
 
     // Resume should pick up from step_b (the transition target of step_a/PASS).
-    let result = engine::run(&workflow, &config, &sd, "feat", true).await;
+    let cp_loaded = read_checkpoint(&feature_dir).unwrap();
+    let result = engine::run(&workflow, &config, &sd, "feat", Some(cp_loaded)).await;
     assert!(result.is_ok(), "expected Ok on resume, got: {result:?}");
 
     let cp = read_checkpoint(&feature_dir).unwrap();
     assert_eq!(cp.current_step, "step_b");
-    assert_eq!(cp.last_signal, "PASS");
+    assert_eq!(cp.last_output, "PASS");
     assert_eq!(cp.iteration, 2);
 }
 
-/// Resume with no checkpoint → CheckpointNotFound error.
-#[tokio::test]
+/// Resume with no checkpoint → CheckpointNotFound error from read_checkpoint.
+#[test]
 #[cfg(unix)]
-async fn resume_no_checkpoint() {
+fn resume_no_checkpoint() {
     let tmp = tempdir().unwrap();
     let sd = common::create_smithers_dir(tmp.path());
 
-    let backend = common::write_script(
-        tmp.path(),
-        "mock-backend.sh",
-        "cat > /dev/null\necho PASS\n",
-    );
-    common::write_config(&sd, backend.to_str().unwrap(), 5);
-    common::write_agent(&sd, "worker", &[("PASS", "Done")]);
+    let feature_dir = sd.join("features").join("no-such-feature");
+    fs::create_dir_all(&feature_dir).unwrap();
 
-    common::write_loop_toml(
-        &sd,
-        "test-loop",
-        r#"name = "test-loop"
-entry = "work"
-max_iterations = 10
-
-[steps.work]
-agent = "agents/worker.md"
-
-[steps.work.transitions]
-PASS = "LOOP_COMPLETE"
-"#,
-    );
-
-    let config = load_config(&sd).unwrap();
-    let workflow = load_workflow(&sd.join("loops/test-loop.toml")).unwrap();
-
-    let result = engine::run(&workflow, &config, &sd, "no-such-feature", true).await;
+    let result = read_checkpoint(&feature_dir);
     assert!(
         matches!(result, Err(SmithersError::CheckpointNotFound { .. })),
         "expected CheckpointNotFound, got: {result:?}"
@@ -418,7 +396,7 @@ PASS = "LOOP_COMPLETE"
         &Checkpoint {
             loop_name: "test-loop".to_string(),
             current_step: "deleted_step".to_string(),
-            last_signal: "PASS".to_string(),
+            last_output: "PASS".to_string(),
             iteration: 1,
         },
     )
@@ -427,7 +405,8 @@ PASS = "LOOP_COMPLETE"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/test-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", true).await;
+    let cp = read_checkpoint(&feature_dir).unwrap();
+    let result = engine::run(&workflow, &config, &sd, "feat", Some(cp)).await;
     assert!(
         matches!(result, Err(SmithersError::CheckpointStale { .. })),
         "expected CheckpointStale, got: {result:?}"
@@ -470,11 +449,11 @@ FAIL = "check"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/hook-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_signal, "PASS");
+    assert_eq!(cp.last_output, "PASS");
 }
 
 /// Hook exit 1 → second transition key is followed.
@@ -512,14 +491,14 @@ FAIL = "LOOP_COMPLETE"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/hook-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(
         result.is_ok(),
         "expected Ok via FAIL→LOOP_COMPLETE, got: {result:?}"
     );
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_signal, "FAIL");
+    assert_eq!(cp.last_output, "FAIL");
 }
 
 /// Hook receives the previous step's output on stdin.
@@ -571,7 +550,7 @@ FAIL = "agent"
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/stdin-loop.toml")).unwrap();
 
-    let result = engine::run(&workflow, &config, &sd, "feat", false).await;
+    let result = engine::run(&workflow, &config, &sd, "feat", None).await;
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let received = fs::read_to_string(&received_file).unwrap();

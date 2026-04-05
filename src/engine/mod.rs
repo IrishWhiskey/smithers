@@ -2,6 +2,7 @@ mod hook_signal;
 mod parse_signal;
 mod prompt;
 mod run;
+pub mod tee_stdout;
 
 pub use hook_signal::signal_from_exit_status;
 pub use parse_signal::parse_signal;

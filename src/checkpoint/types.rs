@@ -5,7 +5,6 @@ pub struct Checkpoint {
     #[serde(rename = "loop")]
     pub loop_name: String,
     pub current_step: String,
-    #[serde(rename = "last_output")]
-    pub last_signal: String,
+    pub last_output: String,
     pub iteration: u32,
 }

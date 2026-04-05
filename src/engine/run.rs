@@ -4,12 +4,12 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::agent::{load_agent, Agent};
 use crate::backend::{create_backend, resolve_format, Backend};
-use crate::checkpoint::{read_checkpoint, write_checkpoint, Checkpoint};
+use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
 use crate::error::{BackendError, SmithersError};
 use crate::workflow::{Step, Workflow};
@@ -17,17 +17,21 @@ use crate::workflow::{Step, Workflow};
 use super::hook_signal::signal_from_exit_status;
 use super::parse_signal::parse_signal;
 use super::prompt::assemble_prompt;
+use super::tee_stdout::tee_stdout;
 
 /// Runs the engine loop with automatic SIGINT handling.
 ///
 /// Installs a Ctrl-C handler, then delegates to the internal loop. The handler
 /// sets a shared flag that the loop checks between steps to allow graceful shutdown.
+///
+/// Pass `Some(checkpoint)` to resume from a previously saved checkpoint, or
+/// `None` to start fresh from the workflow entry step.
 pub async fn run(
     workflow: &Workflow,
     config: &Config,
     smithers_dir: &Path,
     feature: &str,
-    resume: bool,
+    checkpoint: Option<Checkpoint>,
 ) -> Result<(), SmithersError> {
     let shutdown = Arc::new(AtomicBool::new(false));
     let shutdown_clone = shutdown.clone();
@@ -35,7 +39,15 @@ pub async fn run(
         let _ = tokio::signal::ctrl_c().await;
         shutdown_clone.store(true, Ordering::SeqCst);
     });
-    run_loop(workflow, config, smithers_dir, feature, resume, shutdown).await
+    run_loop(
+        workflow,
+        config,
+        smithers_dir,
+        feature,
+        checkpoint,
+        shutdown,
+    )
+    .await
 }
 
 async fn run_loop(
@@ -43,7 +55,7 @@ async fn run_loop(
     config: &Config,
     smithers_dir: &Path,
     feature: &str,
-    resume: bool,
+    checkpoint: Option<Checkpoint>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), SmithersError> {
     // Load all agent files referenced by the workflow.
@@ -57,22 +69,29 @@ async fn run_loop(
         }
     }
 
-    // Resolve backends for each agent step: (backend, output_format, streaming).
+    // Resolve backends keyed by backend name (not step name) so steps sharing
+    // the same backend reuse one instance.
     let mut backends: HashMap<String, (Box<dyn Backend>, OutputFormat, bool)> = HashMap::new();
-    for (step_name, step) in &workflow.steps {
+    for step in workflow.steps.values() {
         if let Step::Agent(agent_step) = step {
             let backend_name = agent_step
                 .backend
                 .as_deref()
                 .unwrap_or(&config.backend.default);
+            if backends.contains_key(backend_name) {
+                continue;
+            }
             let backend_def = config.backend.backends.get(backend_name).ok_or_else(|| {
                 SmithersError::Backend(BackendError::UnsupportedBackend {
                     name: backend_name.to_string(),
                 })
             })?;
             let backend = create_backend(backend_name, backend_def)?;
-            let format = resolve_format(backend_def, backend.as_ref());
-            backends.insert(step_name.clone(), (backend, format, backend_def.streaming));
+            let format = resolve_format(backend_def, backend.as_ref())?;
+            backends.insert(
+                backend_name.to_string(),
+                (backend, format, backend_def.streaming),
+            );
         }
     }
 
@@ -81,33 +100,26 @@ async fn run_loop(
     std::fs::create_dir_all(&feature_dir)?;
 
     // Resolve starting step and iteration.
-    let (mut current_step_name, mut iteration) = if resume {
-        let checkpoint = read_checkpoint(&feature_dir)?;
-        if checkpoint.loop_name != workflow.name {
-            return Err(SmithersError::Checkpoint(format!(
-                "checkpoint loop '{}' does not match workflow '{}'",
-                checkpoint.loop_name, workflow.name
-            )));
-        }
-        let step = workflow
-            .steps
-            .get(&checkpoint.current_step)
-            .ok_or_else(|| SmithersError::CheckpointStale {
-                step: checkpoint.current_step.clone(),
+    let (mut current_step_name, mut iteration) = match checkpoint {
+        Some(cp) => {
+            let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
+                SmithersError::CheckpointStale {
+                    step: cp.current_step.clone(),
+                }
             })?;
-        let next = match step {
-            Step::Agent(a) => a.transitions.get(&checkpoint.last_signal),
-            Step::Hook(h) => h.transitions.get(&checkpoint.last_signal),
+            let next = match step {
+                Step::Agent(a) => a.transitions.get(&cp.last_output),
+                Step::Hook(h) => h.transitions.get(&cp.last_output),
+            }
+            .ok_or_else(|| SmithersError::CheckpointStale {
+                step: cp.current_step.clone(),
+            })?;
+            if next == "LOOP_COMPLETE" {
+                return Ok(());
+            }
+            (next.clone(), cp.iteration)
         }
-        .ok_or_else(|| SmithersError::CheckpointStale {
-            step: checkpoint.current_step.clone(),
-        })?;
-        if next == "LOOP_COMPLETE" {
-            return Ok(());
-        }
-        (next.clone(), checkpoint.iteration)
-    } else {
-        (workflow.entry.clone(), 0)
+        None => (workflow.entry.clone(), 0),
     };
 
     let mut last_output: Option<String> = None;
@@ -122,149 +134,63 @@ async fn run_loop(
             }
         })?;
 
-        let signal = match step {
+        let (signal, next, step_output) = match step {
             Step::Agent(agent_step) => {
                 let agent = &agents[&agent_step.agent];
-                let (backend, format, streaming) = &backends[&current_step_name];
+                let backend_name = agent_step
+                    .backend
+                    .as_deref()
+                    .unwrap_or(&config.backend.default);
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
-                let valid_signals: Vec<&str> = agent.outputs.keys().map(|s| s.as_str()).collect();
-                let mut retries = 0u32;
-                let mut retry_context: Option<String> = None;
 
-                loop {
-                    let prompt =
-                        assemble_prompt(agent, last_output.as_deref(), retry_context.as_deref());
+                let (sig, output) = execute_agent_step(
+                    agent,
+                    &backends[backend_name],
+                    max_retries,
+                    &current_step_name,
+                    last_output.as_deref(),
+                    &shutdown,
+                )
+                .await?;
 
-                    let result = backend.invoke(&prompt, *format, *streaming).await;
-
-                    // Check SIGINT after child process completes — prevents retrying a
-                    // killed process when the user pressed Ctrl-C.
-                    if shutdown.load(Ordering::SeqCst) {
-                        return Err(SmithersError::Interrupted);
-                    }
-
-                    match result {
-                        Ok(output) => match parse_signal(&output, &valid_signals) {
-                            Ok(sig) => {
-                                write_checkpoint(
-                                    &feature_dir,
-                                    &Checkpoint {
-                                        loop_name: workflow.name.clone(),
-                                        current_step: current_step_name.clone(),
-                                        last_signal: sig.clone(),
-                                        iteration,
-                                    },
-                                )?;
-                                last_output = Some(output);
-                                break sig;
-                            }
-                            Err(invalid) => {
-                                if retries < max_retries {
-                                    retries += 1;
-                                    retry_context = Some(format!(
-                                        "Your previous response did not contain a valid output signal. {invalid}"
-                                    ));
-                                } else {
-                                    return Err(SmithersError::MaxRetries {
-                                        step: current_step_name.clone(),
-                                        retries,
-                                        max_retries,
-                                    });
-                                }
-                            }
-                        },
-                        Err(_) => {
-                            if retries < max_retries {
-                                retries += 1;
-                            } else {
-                                return Err(SmithersError::MaxRetries {
-                                    step: current_step_name.clone(),
-                                    retries,
-                                    max_retries,
-                                });
-                            }
-                        }
-                    }
-                }
+                let next = agent_step.transitions.get(&sig).cloned().ok_or_else(|| {
+                    SmithersError::Checkpoint(format!(
+                        "no transition for signal '{sig}' in step '{current_step_name}'"
+                    ))
+                })?;
+                (sig, next, output)
             }
 
             Step::Hook(hook_step) => {
                 let hook_path = smithers_dir.join(&hook_step.hook);
-                let mut cmd = Command::new(&hook_path);
-                cmd.stdout(Stdio::piped());
-                cmd.stderr(Stdio::inherit());
 
-                let has_input = last_output.as_ref().is_some_and(|o| !o.is_empty());
-                if has_input {
-                    cmd.stdin(Stdio::piped());
-                } else {
-                    cmd.stdin(Stdio::null());
-                }
+                let (sig, output) = execute_hook_step(
+                    &hook_path,
+                    last_output.as_deref(),
+                    &hook_step.transitions,
+                    &shutdown,
+                )
+                .await?;
 
-                let mut child = cmd.spawn()?;
-
-                if has_input {
-                    if let Some(mut stdin) = child.stdin.take() {
-                        stdin
-                            .write_all(last_output.as_ref().unwrap().as_bytes())
-                            .await?;
-                        drop(stdin);
-                    }
-                }
-
-                // Tee stdout to terminal + buffer.
-                let stdout = child.stdout.take().expect("stdout was piped");
-                let mut reader = BufReader::new(stdout);
-                let mut stdout_buf = String::new();
-                let mut line = String::new();
-                let mut stdout_writer = tokio::io::stdout();
-                loop {
-                    line.clear();
-                    let bytes_read = reader.read_line(&mut line).await?;
-                    if bytes_read == 0 {
-                        break;
-                    }
-                    stdout_writer.write_all(line.as_bytes()).await?;
-                    stdout_writer.flush().await?;
-                    stdout_buf.push_str(&line);
-                }
-
-                let status = child.wait().await?;
-
-                // Check SIGINT after hook process completes.
-                if shutdown.load(Ordering::SeqCst) {
-                    return Err(SmithersError::Interrupted);
-                }
-
-                match signal_from_exit_status(status, &hook_step.transitions) {
-                    Ok(sig) => {
-                        write_checkpoint(
-                            &feature_dir,
-                            &Checkpoint {
-                                loop_name: workflow.name.clone(),
-                                current_step: current_step_name.clone(),
-                                last_signal: sig.clone(),
-                                iteration,
-                            },
-                        )?;
-                        last_output = Some(stdout_buf);
-                        sig
-                    }
-                    Err(e) => return Err(SmithersError::Hook(e)),
-                }
+                let next = hook_step.transitions.get(&sig).cloned().ok_or_else(|| {
+                    SmithersError::Checkpoint(format!(
+                        "no transition for signal '{sig}' in step '{current_step_name}'"
+                    ))
+                })?;
+                (sig, next, output)
             }
         };
 
-        // Resolve the transition target.
-        let next = match step {
-            Step::Agent(a) => a.transitions.get(&signal).cloned(),
-            Step::Hook(h) => h.transitions.get(&signal).cloned(),
-        }
-        .ok_or_else(|| {
-            SmithersError::Checkpoint(format!(
-                "no transition for signal '{signal}' in step '{current_step_name}'"
-            ))
-        })?;
+        write_checkpoint(
+            &feature_dir,
+            &Checkpoint {
+                loop_name: workflow.name.clone(),
+                current_step: current_step_name.clone(),
+                last_output: signal,
+                iteration,
+            },
+        )?;
+        last_output = Some(step_output);
 
         if next == "LOOP_COMPLETE" {
             return Ok(());
@@ -281,6 +207,96 @@ async fn run_loop(
     Err(SmithersError::MaxIterations {
         max: workflow.max_iterations,
     })
+}
+
+/// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
+async fn execute_agent_step(
+    agent: &Agent,
+    backend_instance: &(Box<dyn Backend>, OutputFormat, bool),
+    max_retries: u32,
+    step_name: &str,
+    last_output: Option<&str>,
+    shutdown: &AtomicBool,
+) -> Result<(String, String), SmithersError> {
+    let (backend, format, streaming) = backend_instance;
+    let valid_signals: Vec<&str> = agent.outputs.keys().map(|s| s.as_str()).collect();
+    let mut retries = 0u32;
+    let mut retry_context: Option<String> = None;
+
+    loop {
+        let prompt = assemble_prompt(agent, last_output, retry_context.as_deref());
+        let result = backend.invoke(&prompt, *format, *streaming).await;
+
+        if shutdown.load(Ordering::SeqCst) {
+            return Err(SmithersError::Interrupted);
+        }
+
+        match result {
+            Ok(output) => match parse_signal(&output, &valid_signals) {
+                Ok(sig) => return Ok((sig, output)),
+                Err(invalid) => {
+                    if retries < max_retries {
+                        retries += 1;
+                        retry_context = Some(format!(
+                            "Your previous response did not contain a valid output signal. {invalid}"
+                        ));
+                    } else {
+                        return Err(SmithersError::MaxRetries {
+                            step: step_name.to_string(),
+                            retries,
+                            max_retries,
+                            last_error: invalid.to_string(),
+                        });
+                    }
+                }
+            },
+            Err(e) => {
+                if retries < max_retries {
+                    retries += 1;
+                } else {
+                    return Err(SmithersError::MaxRetries {
+                        step: step_name.to_string(),
+                        retries,
+                        max_retries,
+                        last_error: e.to_string(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Executes a hook step. Returns `(signal, stdout_output)`.
+async fn execute_hook_step(
+    hook_path: &Path,
+    last_output: Option<&str>,
+    transitions: &indexmap::IndexMap<String, String>,
+    shutdown: &AtomicBool,
+) -> Result<(String, String), SmithersError> {
+    let mut cmd = Command::new(hook_path);
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::inherit());
+    cmd.stdin(Stdio::piped());
+
+    let mut child = cmd.spawn()?;
+
+    let mut stdin = child.stdin.take().expect("stdin was piped");
+    if let Some(input) = last_output {
+        stdin.write_all(input.as_bytes()).await?;
+    }
+    drop(stdin);
+
+    let stdout = child.stdout.take().expect("stdout was piped");
+    let stdout_buf = tee_stdout(stdout).await?;
+
+    let status = child.wait().await?;
+
+    if shutdown.load(Ordering::SeqCst) {
+        return Err(SmithersError::Interrupted);
+    }
+
+    let sig = signal_from_exit_status(status, transitions)?;
+    Ok((sig, stdout_buf))
 }
 
 #[cfg(test)]
@@ -364,7 +380,7 @@ mod tests {
     }
 
     fn make_workflow(entry: &str, max_iterations: u32, steps: Vec<(&str, Step)>) -> Workflow {
-        let mut map = HashMap::new();
+        let mut map = IndexMap::new();
         for (name, step) in steps {
             map.insert(name.to_string(), step);
         }
@@ -408,13 +424,13 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
         assert_eq!(cp.loop_name, "test-loop");
         assert_eq!(cp.current_step, "code");
-        assert_eq!(cp.last_signal, "PASS");
+        assert_eq!(cp.last_output, "PASS");
         assert_eq!(cp.iteration, 1);
     }
 
@@ -440,7 +456,7 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(
             matches!(result, Err(SmithersError::MaxIterations { max: 2 })),
             "expected MaxIterations, got: {result:?}"
@@ -496,7 +512,7 @@ mod tests {
             3,
         );
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
     }
 
@@ -549,7 +565,7 @@ mod tests {
             3,
         );
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
     }
 
@@ -582,7 +598,7 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 1);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(
             matches!(
                 result,
@@ -620,11 +636,11 @@ mod tests {
         // Config with a dummy backend (unused — no agent steps).
         let config = make_config("/bin/true", vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-        assert_eq!(cp.last_signal, "PASS");
+        assert_eq!(cp.last_output, "PASS");
     }
 
     // ── Hook: exit 1 follows second (fail) transition ───────────────
@@ -650,14 +666,14 @@ mod tests {
         );
         let config = make_config("/bin/true", vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(
             result.is_ok(),
             "expected Ok via FAIL→LOOP_COMPLETE, got: {result:?}"
         );
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-        assert_eq!(cp.last_signal, "FAIL");
+        assert_eq!(cp.last_output, "FAIL");
     }
 
     // ── last_output propagation: agent → hook ───────────────────────
@@ -708,7 +724,7 @@ mod tests {
         );
         let config = make_config(backend_script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", false, no_shutdown()).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let received = fs::read_to_string(&received_file).unwrap();
@@ -745,7 +761,7 @@ mod tests {
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
         let shutdown = Arc::new(AtomicBool::new(true));
-        let result = run_loop(&workflow, &config, sd, "feat", false, shutdown).await;
+        let result = run_loop(&workflow, &config, sd, "feat", None, shutdown).await;
         assert!(
             matches!(result, Err(SmithersError::Interrupted)),
             "expected Interrupted, got: {result:?}"
@@ -775,7 +791,7 @@ mod tests {
             &Checkpoint {
                 loop_name: "test-loop".to_string(),
                 current_step: "step_a".to_string(),
-                last_signal: "PASS".to_string(),
+                last_output: "PASS".to_string(),
                 iteration: 1,
             },
         )
@@ -803,13 +819,14 @@ mod tests {
         );
         let config = make_config(script.to_str().unwrap(), vec![], 3);
 
-        let result = run_loop(&workflow, &config, sd, "feat", true, no_shutdown()).await;
+        let cp = read_checkpoint(&feature_dir).unwrap();
+        let result = run_loop(&workflow, &config, sd, "feat", Some(cp), no_shutdown()).await;
         assert!(result.is_ok(), "expected Ok on resume, got: {result:?}");
 
         // Checkpoint should now reflect step_b completing at iteration 2.
         let cp = read_checkpoint(&feature_dir).unwrap();
         assert_eq!(cp.current_step, "step_b");
-        assert_eq!(cp.last_signal, "PASS");
+        assert_eq!(cp.last_output, "PASS");
         assert_eq!(cp.iteration, 2);
     }
 }

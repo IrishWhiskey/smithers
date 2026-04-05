@@ -23,26 +23,55 @@ pub fn validate(
     let mut errors = Vec::new();
     let mut warnings = Vec::new();
 
-    // Check 13: No step named LOOP_COMPLETE (reserved)
+    validate_workflow_structure(workflow, &mut errors);
+    validate_backends(config, &mut errors);
+
+    for (step_name, step) in &workflow.steps {
+        match step {
+            Step::Agent(agent_step) => {
+                validate_agent_step(
+                    step_name,
+                    agent_step,
+                    config,
+                    workflow,
+                    smithers_dir,
+                    &mut errors,
+                );
+            }
+            Step::Hook(hook_step) => {
+                validate_hook_step(step_name, hook_step, workflow, smithers_dir, &mut errors);
+            }
+        }
+    }
+
+    validate_reachability(workflow, &mut warnings);
+
+    if let Some(checkpoint) = resume {
+        validate_checkpoint(checkpoint, workflow, &mut errors);
+    }
+
+    ValidationResult { errors, warnings }
+}
+
+/// Checks 3 and 13: entry step exists, no step named LOOP_COMPLETE.
+fn validate_workflow_structure(workflow: &Workflow, errors: &mut Vec<ValidationError>) {
     for step_name in workflow.steps.keys() {
         if step_name == "LOOP_COMPLETE" {
             errors.push(ValidationError::ReservedStepName(step_name.clone()));
         }
     }
-
-    // Check 3: entry step exists in the loop
     if !workflow.steps.contains_key(&workflow.entry) {
         errors.push(ValidationError::EntryStepNotFound(workflow.entry.clone()));
     }
+}
 
-    // Check 14: No backend named "default"
+/// Checks 9, 11, 14: default backend defined, CLIs in PATH, no "default" name.
+fn validate_backends(config: &Config, errors: &mut Vec<ValidationError>) {
     for backend_name in config.backend.backends.keys() {
         if backend_name == "default" {
             errors.push(ValidationError::ReservedBackendName(backend_name.clone()));
         }
     }
-
-    // Check 9: Default backend is defined in config
     if !config
         .backend
         .backends
@@ -52,12 +81,8 @@ pub fn validate(
             config.backend.default.clone(),
         ));
     }
-
-    // Check 11: Backend CLI found in PATH
     for (name, def) in &config.backend.backends {
         if name == "default" {
-            // Already flagged by check 14; skip CLI lookup for the
-            // reserved name so we don't emit a confusing second error.
             continue;
         }
         if !is_command_in_path(&def.command) {
@@ -67,141 +92,141 @@ pub fn validate(
             });
         }
     }
+}
 
-    // Per-step checks (4, 5, 6, 7, 8, 10, 12)
-    for (step_name, step) in &workflow.steps {
-        match step {
-            Step::Agent(agent_step) => {
-                let agent_path = smithers_dir.join(&agent_step.agent);
+/// Checks 4, 6, 7, 8, 10: agent file, transitions, backend override.
+fn validate_agent_step(
+    step_name: &str,
+    agent_step: &crate::workflow::AgentStep,
+    config: &Config,
+    workflow: &Workflow,
+    smithers_dir: &Path,
+    errors: &mut Vec<ValidationError>,
+) {
+    let agent_path = smithers_dir.join(&agent_step.agent);
 
-                // Check 4: Agent file exists and parses
-                match std::fs::read_to_string(&agent_path) {
-                    Ok(content) => match parse_agent(&content) {
-                        Ok(agent) => {
-                            // Check 6: Every transition key matches a declared output
-                            for key in agent_step.transitions.keys() {
-                                if !agent.outputs.contains_key(key) {
-                                    errors.push(ValidationError::TransitionKeyNotInOutputs {
-                                        step: step_name.clone(),
-                                        key: key.clone(),
-                                    });
-                                }
-                            }
-
-                            // Check 7: Every declared output has a transition
-                            for output in agent.outputs.keys() {
-                                if !agent_step.transitions.contains_key(output) {
-                                    errors.push(ValidationError::OutputWithoutTransition {
-                                        step: step_name.clone(),
-                                        output: output.clone(),
-                                    });
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            errors.push(ValidationError::AgentParseFailed {
-                                path: agent_step.agent.display().to_string(),
-                                reason: e.to_string(),
-                            });
-                        }
-                    },
-                    Err(_) => {
-                        errors.push(ValidationError::AgentFileNotFound(
-                            agent_step.agent.display().to_string(),
-                        ));
-                    }
-                }
-
-                // Check 10: Per-step backend override references a defined backend
-                if let Some(backend_name) = &agent_step.backend {
-                    if !config.backend.backends.contains_key(backend_name) {
-                        errors.push(ValidationError::BackendOverrideNotDefined {
-                            step: step_name.clone(),
-                            backend: backend_name.clone(),
+    match std::fs::read_to_string(&agent_path) {
+        Ok(content) => match parse_agent(&content) {
+            Ok(agent) => {
+                for key in agent_step.transitions.keys() {
+                    if !agent.outputs.contains_key(key) {
+                        errors.push(ValidationError::TransitionKeyNotInOutputs {
+                            step: step_name.to_string(),
+                            key: key.clone(),
                         });
                     }
                 }
-
-                // Check 8: Transition targets valid
-                for target in agent_step.transitions.values() {
-                    if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
-                        errors.push(ValidationError::InvalidTransitionTarget {
-                            step: step_name.clone(),
-                            target: target.clone(),
+                for output in agent.outputs.keys() {
+                    if !agent_step.transitions.contains_key(output) {
+                        errors.push(ValidationError::OutputWithoutTransition {
+                            step: step_name.to_string(),
+                            output: output.clone(),
                         });
                     }
                 }
             }
-            Step::Hook(hook_step) => {
-                let hook_path = smithers_dir.join(&hook_step.hook);
-
-                // Check 5: Hook script exists and is executable
-                if !hook_path.exists() {
-                    errors.push(ValidationError::HookScriptNotFound(
-                        hook_step.hook.display().to_string(),
-                    ));
-                } else {
-                    check_executable(
-                        &hook_path,
-                        &hook_step.hook.display().to_string(),
-                        &mut errors,
-                    );
-                }
-
-                // Check 12: Hook steps have at least 2 transitions
-                if hook_step.transitions.len() < 2 {
-                    errors.push(ValidationError::HookInsufficientTransitions {
-                        step: step_name.clone(),
-                        count: hook_step.transitions.len(),
-                    });
-                }
-
-                // Check 8: Transition targets valid
-                for target in hook_step.transitions.values() {
-                    if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
-                        errors.push(ValidationError::InvalidTransitionTarget {
-                            step: step_name.clone(),
-                            target: target.clone(),
-                        });
-                    }
-                }
+            Err(e) => {
+                errors.push(ValidationError::AgentParseFailed {
+                    path: agent_step.agent.display().to_string(),
+                    reason: e.to_string(),
+                });
             }
-        }
-    }
-
-    // Check 15: Steps unreachable from entry (warning)
-    if workflow.steps.contains_key(&workflow.entry) {
-        let reachable = reachable_steps(workflow);
-        let mut unreachable: Vec<&String> = workflow
-            .steps
-            .keys()
-            .filter(|name| !reachable.contains(name.as_str()))
-            .collect();
-        unreachable.sort();
-        for name in unreachable {
-            warnings.push(ValidationWarning::UnreachableStep(name.clone()));
-        }
-    }
-
-    // Checks 17–18: Resume checkpoint validation (only when resume is Some)
-    if let Some(checkpoint) = resume {
-        // Check 17: Checkpoint loop_name matches workflow name
-        if checkpoint.loop_name != workflow.name {
-            errors.push(ValidationError::CheckpointLoopMismatch {
-                expected: workflow.name.clone(),
-                actual: checkpoint.loop_name.clone(),
-            });
-        }
-
-        // Check 18: Checkpoint current_step exists in loop
-        if !workflow.steps.contains_key(&checkpoint.current_step) {
-            errors.push(ValidationError::CheckpointStepNotFound(
-                checkpoint.current_step.clone(),
+        },
+        Err(_) => {
+            errors.push(ValidationError::AgentFileNotFound(
+                agent_step.agent.display().to_string(),
             ));
         }
     }
 
-    ValidationResult { errors, warnings }
+    if let Some(backend_name) = &agent_step.backend {
+        if !config.backend.backends.contains_key(backend_name) {
+            errors.push(ValidationError::BackendOverrideNotDefined {
+                step: step_name.to_string(),
+                backend: backend_name.clone(),
+            });
+        }
+    }
+
+    for target in agent_step.transitions.values() {
+        if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
+            errors.push(ValidationError::InvalidTransitionTarget {
+                step: step_name.to_string(),
+                target: target.clone(),
+            });
+        }
+    }
+}
+
+/// Checks 5, 8, 12: hook script, transitions, targets.
+fn validate_hook_step(
+    step_name: &str,
+    hook_step: &crate::workflow::HookStep,
+    workflow: &Workflow,
+    smithers_dir: &Path,
+    errors: &mut Vec<ValidationError>,
+) {
+    let hook_path = smithers_dir.join(&hook_step.hook);
+
+    if !hook_path.exists() {
+        errors.push(ValidationError::HookScriptNotFound(
+            hook_step.hook.display().to_string(),
+        ));
+    } else {
+        check_executable(&hook_path, &hook_step.hook.display().to_string(), errors);
+    }
+
+    if hook_step.transitions.len() < 2 {
+        errors.push(ValidationError::HookInsufficientTransitions {
+            step: step_name.to_string(),
+            count: hook_step.transitions.len(),
+        });
+    }
+
+    for target in hook_step.transitions.values() {
+        if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
+            errors.push(ValidationError::InvalidTransitionTarget {
+                step: step_name.to_string(),
+                target: target.clone(),
+            });
+        }
+    }
+}
+
+/// Check 15: steps unreachable from entry.
+fn validate_reachability(workflow: &Workflow, warnings: &mut Vec<ValidationWarning>) {
+    if !workflow.steps.contains_key(&workflow.entry) {
+        return;
+    }
+    let reachable = reachable_steps(workflow);
+    let mut unreachable: Vec<&String> = workflow
+        .steps
+        .keys()
+        .filter(|name| !reachable.contains(name.as_str()))
+        .collect();
+    unreachable.sort();
+    for name in unreachable {
+        warnings.push(ValidationWarning::UnreachableStep(name.clone()));
+    }
+}
+
+/// Checks 17–18: checkpoint loop name and step exist.
+fn validate_checkpoint(
+    checkpoint: &Checkpoint,
+    workflow: &Workflow,
+    errors: &mut Vec<ValidationError>,
+) {
+    if checkpoint.loop_name != workflow.name {
+        errors.push(ValidationError::CheckpointLoopMismatch {
+            expected: workflow.name.clone(),
+            actual: checkpoint.loop_name.clone(),
+        });
+    }
+    if !workflow.steps.contains_key(&checkpoint.current_step) {
+        errors.push(ValidationError::CheckpointStepNotFound(
+            checkpoint.current_step.clone(),
+        ));
+    }
 }
 
 /// BFS from `entry` to find all reachable steps.
@@ -330,7 +355,7 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -426,7 +451,7 @@ mod tests {
 
         let mut transitions = HashMap::new();
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -465,7 +490,7 @@ mod tests {
         transitions.insert("done".into(), "check".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -518,7 +543,7 @@ mod tests {
         transitions.insert("done".into(), "check".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -562,7 +587,7 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("bogus_signal".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -601,7 +626,7 @@ mod tests {
         let mut transitions = HashMap::new();
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -638,7 +663,7 @@ mod tests {
         transitions.insert("done".into(), "nonexistent_step".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -699,7 +724,7 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -767,7 +792,7 @@ mod tests {
         transitions.insert("done".into(), "check".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -811,7 +836,7 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -881,7 +906,7 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {
@@ -928,7 +953,7 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "wrong-loop".into(),
             current_step: "code".into(),
-            last_signal: "done".into(),
+            last_output: "done".into(),
             iteration: 1,
         };
 
@@ -949,7 +974,7 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "test-loop".into(),
             current_step: "deleted_step".into(),
-            last_signal: "done".into(),
+            last_output: "done".into(),
             iteration: 1,
         };
 
@@ -969,7 +994,7 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "test-loop".into(),
             current_step: "code".into(),
-            last_signal: "done".into(),
+            last_output: "done".into(),
             iteration: 1,
         };
 
@@ -1001,7 +1026,7 @@ mod tests {
         let mut transitions = HashMap::new();
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
 
-        let mut steps = HashMap::new();
+        let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
             Step::Agent(AgentStep {

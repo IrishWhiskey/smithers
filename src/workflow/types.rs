@@ -1,5 +1,4 @@
-use std::collections::HashMap;
-
+use indexmap::IndexMap;
 use serde::Deserialize;
 
 use super::step::Step;
@@ -9,5 +8,5 @@ pub struct Workflow {
     pub name: String,
     pub entry: String,
     pub max_iterations: u32,
-    pub steps: HashMap<String, Step>,
+    pub steps: IndexMap<String, Step>,
 }

@@ -30,18 +30,27 @@ enum Cli {
 async fn main() {
     let cli = Cli::parse();
     let code = match cli {
-        Cli::Init => match smithers::init::init(&std::env::current_dir().unwrap()) {
-            Ok(()) => {
-                eprintln!(
-                    "created .smithers/ directory with example config, agent, loop, and hook"
-                );
-                0
+        Cli::Init => {
+            let cwd = match std::env::current_dir() {
+                Ok(dir) => dir,
+                Err(e) => {
+                    eprintln!("error: failed to determine current directory: {e}");
+                    std::process::exit(3);
+                }
+            };
+            match smithers::init::init(&cwd) {
+                Ok(()) => {
+                    eprintln!(
+                        "created .smithers/ directory with example config, agent, loop, and hook"
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("error: {e}");
+                    1
+                }
             }
-            Err(e) => {
-                eprintln!("error: {e}");
-                1
-            }
-        },
+        }
         Cli::Run {
             loop_name,
             feature,
@@ -116,7 +125,7 @@ async fn execute_run(loop_name: Option<String>, feature: String, resume: bool) -
     }
 
     // Run engine loop.
-    match engine::run(&workflow, &config, &smithers_dir, &feature, resume).await {
+    match engine::run(&workflow, &config, &smithers_dir, &feature, checkpoint).await {
         Ok(()) => 0,
         Err(e) => {
             let code = match &e {

@@ -1,12 +1,14 @@
 use async_trait::async_trait;
 use std::process::Stdio;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
 use crate::backend::Backend;
 use crate::config::{BackendDef, OutputFormat};
+use crate::engine::tee_stdout::tee_stdout;
 use crate::error::BackendError;
 
+#[derive(Debug)]
 pub struct ClaudeCodeBackend {
     command: String,
     args: Vec<String>,
@@ -60,29 +62,18 @@ impl Backend for ClaudeCodeBackend {
         drop(stdin);
 
         let stdout = child.stdout.take().expect("stdout was piped");
-        let mut buffer = String::new();
 
-        if streaming {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            let mut stdout_writer = tokio::io::stdout();
-            loop {
-                line.clear();
-                let bytes_read = reader.read_line(&mut line).await?;
-                if bytes_read == 0 {
-                    break;
-                }
-                stdout_writer.write_all(line.as_bytes()).await?;
-                stdout_writer.flush().await?;
-                buffer.push_str(&line);
-            }
+        let buffer = if streaming {
+            tee_stdout(stdout).await?
         } else {
             let mut reader = BufReader::new(stdout);
-            reader.read_to_string(&mut buffer).await?;
+            let mut buf = String::new();
+            reader.read_to_string(&mut buf).await?;
             let mut stdout_writer = tokio::io::stdout();
-            stdout_writer.write_all(buffer.as_bytes()).await?;
+            stdout_writer.write_all(buf.as_bytes()).await?;
             stdout_writer.flush().await?;
-        }
+            buf
+        };
 
         let status = child.wait().await?;
 
