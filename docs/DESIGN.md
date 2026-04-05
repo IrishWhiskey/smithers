@@ -113,10 +113,26 @@ struct BackendConfig {
 struct BackendDef {
     command: String,
     args: Vec<String>,
+    #[serde(default)]
+    output_format: Option<OutputFormat>,
+    #[serde(default = "default_streaming")]
+    streaming: bool,
 }
+
+#[derive(Deserialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+enum OutputFormat {
+    Acp,   // highest fidelity — structured JSON with metadata
+    Json,  // structured JSON output
+    Text,  // plain text with last-match signal parsing
+}
+
+fn default_streaming() -> bool { true }
 ```
 
-`max_retries` is a global default that applies to any agent step that does not specify its own `max_retries` value in the loop TOML. It defaults to 5 via `#[serde(default)]` so that `config.toml` files without this field still parse correctly.
+`output_format` is `Option<OutputFormat>` — when `None`, the backend auto-negotiates by trying the highest-fidelity format the backend supports (ACP > JSON > TEXT). When explicitly set, it forces that format, acting as a "downgrade" toggle for backends that support a higher-fidelity mode but where the user prefers a simpler one.
+
+`streaming` defaults to `true`. When set to `false`, Smithers buffers the full backend output before displaying it, rather than streaming line-by-line to the terminal. This is useful for backends that produce garbled output when streamed, or when the user prefers to see the complete response at once.
 
 The `#[serde(flatten)]` on `backends` allows the TOML to use `[backend.claude]` sections naturally, while the `default` field lives at the `[backend]` level.
 
@@ -209,16 +225,56 @@ The struct fields use Rust-friendly names (`loop_name`, `last_signal`) but seria
 ```rust
 #[async_trait]
 trait Backend: Send + Sync {
+    /// The output formats this backend supports, in order of preference.
+    fn supported_formats(&self) -> &[OutputFormat];
+
     /// Invoke the backend with the given prompt.
-    /// Streams raw output to stdout in real-time.
+    /// If streaming is enabled, streams raw output to stdout in real-time.
     /// Returns the full captured output for signal parsing.
-    async fn invoke(&self, prompt: &str) -> Result<String, BackendError>;
+    async fn invoke(&self, prompt: &str, format: OutputFormat, streaming: bool) -> Result<String, BackendError>;
 }
 ```
 
 The engine needs dynamic dispatch (`Box<dyn Backend>`) because different steps can use different backends. `#[async_trait]` (from the `async-trait` crate) is used to make the trait object-safe — it desugars the `async fn` into a `-> Pin<Box<dyn Future>>` return type. The `Send + Sync` bounds are required for the boxed trait object to be held across `.await` points in the tokio runtime.
 
-### 5.1 Claude Code Implementation
+### 5.1 Output Format Negotiation
+
+Backends declare their supported output formats via `supported_formats()`. The engine resolves the effective format as follows:
+
+1. If the backend definition has `output_format` explicitly set, use that format (the "downgrade" toggle)
+2. Otherwise, use the first format from `supported_formats()` that the backend supports — backends list formats in their own preference order, and Smithers picks the best one
+
+The three formats, in order of fidelity:
+
+| Format | Description | Signal extraction |
+|--------|-------------|-------------------|
+| **ACP** | Agent Communication Protocol — structured JSON with metadata (cost, tokens, timing) | Signal parsed from a dedicated `signal` field in the JSON envelope |
+| **JSON** | Structured JSON output (no ACP envelope) | Signal parsed from a `signal` field in the JSON object |
+| **TEXT** | Plain text output | Last-match signal parsing (current v1 behavior — scan lines in reverse) |
+
+ACP is the highest-fidelity format because it provides structured metadata alongside the signal, enabling future features like cost tracking and timing analysis. JSON is a middle ground — structured output without the full ACP envelope. TEXT is the simplest and most universal — any CLI that prints to stdout works.
+
+### 5.2 Streaming Toggle
+
+When `streaming = true` (the default), backend output is streamed line-by-line to the terminal as it arrives. When `streaming = false`, the full output is buffered and only displayed once the backend process completes. The streaming toggle is passed to `invoke()` so each backend implementation can adjust its behavior accordingly.
+
+### 5.3 Supported Backends
+
+| Backend | CLI Command | Supported Formats | Notes |
+|---------|-------------|-------------------|-------|
+| **Claude Code** | `claude` | ACP, JSON, TEXT | `--print` for text mode, `--output-format json` for JSON, ACP via `--output-format stream-json` |
+| **Aider** | `aider` | TEXT | LLM-powered coding assistant, plain text output |
+| **Goose** | `goose` | TEXT | AI coding agent by Block |
+| **OpenHands** | `openhands` | TEXT | Open-source coding agent (formerly OpenDevin) |
+| **ForgeCode** | `forgecode` | ACP, JSON, TEXT | AI coding agent with ACP support |
+| **Opencode** | `opencode` | TEXT | Terminal-based AI coding tool |
+| **Oh-my-pi** | `oh-my-pi` | TEXT | Raspberry Pi-focused AI assistant |
+| **Pi** | `pi` | TEXT | AI assistant CLI |
+| **Antigravity ACP** | `antigravity` | ACP | ACP-native agent (ACP-only) |
+
+Each backend is implemented as a separate file within `src/backend/` (e.g., `claude_code.rs`, `aider.rs`, `goose.rs`). All backends share the same `Backend` trait — the engine is backend-agnostic. Adding a new backend requires only implementing the trait and registering it in the backend factory.
+
+### 5.4 Claude Code Implementation
 
 ```rust
 struct ClaudeCodeBackend {
@@ -608,7 +664,7 @@ Notes:
 ### `smithers init`
 
 Creates the `.smithers/` directory tree with:
-- `config.toml` — default backend pointing to `claude`
+- `config.toml` — default backend configuration
 - `agents/` — one example agent file
 - `loops/` — one example loop file
 - `hooks/` — one example hook script (marked executable)
@@ -794,6 +850,8 @@ default = "claude"
 [backend.claude]
 command = "claude"
 args = ["--print"]
+# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
+# streaming = false          # Optional: disable streaming (default: true)
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
@@ -1002,8 +1060,7 @@ The walk stops at the filesystem root. If no `.smithers/` is found, the error me
 
 These are not part of v1 but the design accommodates them without refactoring:
 
-- **New backends**: Implement the `Backend` trait. The engine is backend-agnostic.
+- **New backends**: Implement the `Backend` trait in a new file within `src/backend/` and register it in the backend factory. The engine is backend-agnostic.
 - **`smithers validate` command**: Call `validation::validate()` and exit. The validation module is already decoupled from the engine.
-- **Structured signal output**: Change `parse_signal()` to look for JSON or exit codes instead of magic strings. The engine calls one function — swap the implementation.
-- **Cost tracking**: Wrap the `Backend` trait in a decorator that parses token/cost data from output. The engine doesn't need to change.
+- **Cost tracking**: ACP-format backends already return structured metadata. Wrap the `Backend` trait in a decorator that extracts token/cost data. The engine doesn't need to change.
 - **Stuck loop detection**: Track the last N `(step, signal)` pairs in the engine loop. If they cycle, abort. Contained entirely within the `engine/` module.

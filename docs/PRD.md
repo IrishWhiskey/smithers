@@ -348,9 +348,37 @@ Each run is independent by default. Smithers does not maintain cross-run state, 
 
 ## Backends
 
-### v1: Claude Code Only
+### Supported Backends
 
-Smithers v1 supports Claude Code as the sole backend. The invocation uses `claude` CLI in print mode (`--print`), passing the assembled prompt.
+Smithers supports multiple AI agent CLIs as backends. Each backend implements a common Rust trait, making the engine backend-agnostic.
+
+| Backend | CLI Command | Notes |
+|---------|-------------|-------|
+| **Claude Code** | `claude` | `--print` mode, stdin prompt delivery |
+| **Aider** | `aider` | LLM-powered coding assistant |
+| **Goose** | `goose` | AI coding agent by Block |
+| **OpenHands** | `openhands` | Open-source coding agent (formerly OpenDevin) |
+| **ForgeCode** | `forgecode` | AI coding agent with ACP support |
+| **Opencode** | `opencode` | Terminal-based AI coding tool |
+| **Oh-my-pi** | `oh-my-pi` | Raspberry Pi-focused AI assistant |
+| **Pi** | `pi` | AI assistant CLI |
+| **Antigravity ACP** | `antigravity` | ACP-native agent |
+
+### Output Formats
+
+Backends produce output in one of three formats. Smithers negotiates the best available format automatically, preferring higher-fidelity formats:
+
+| Priority | Format | Description |
+|----------|--------|-------------|
+| 1 (best) | **ACP** | Agent Communication Protocol — structured JSON with metadata (cost, tokens, timing) |
+| 2 | **JSON** | Structured JSON output |
+| 3 (fallback) | **TEXT** | Plain text with last-match signal parsing |
+
+By default, Smithers uses the highest-fidelity format the backend supports. A backend can be explicitly configured to "downgrade" to a lower-fidelity format via the `output_format` field in config.
+
+### Streaming
+
+Backend output is streamed to the terminal in real-time by default. This can be disabled per-backend via the `streaming = false` toggle, causing Smithers to buffer the full output before displaying it.
 
 ### Configuration
 
@@ -363,6 +391,16 @@ default = "claude"
 [backend.claude]
 command = "claude"
 args = ["--print"]
+# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
+# streaming = false          # Optional: disable streaming (default: true)
+
+[backend.aider]
+command = "aider"
+args = ["--no-auto-commits"]
+
+[backend.goose]
+command = "goose"
+args = ["run"]
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
@@ -370,9 +408,9 @@ max_retries = 5
 
 Per-step overrides are supported in loop TOML files via the `backend` field on each step.
 
-### Future Backends
+### Adding New Backends
 
-The backend interface should be designed as a Rust trait so that adding new backends (Gemini CLI, Codex, Amp, etc.) is a matter of implementing the trait without modifying core loop logic.
+The backend interface is a Rust trait. Adding a new backend is a matter of implementing the trait in a new file within `src/backend/` and registering it in the backend factory — no changes to core loop logic required.
 
 ---
 
@@ -383,7 +421,9 @@ The backend interface should be designed as a Rust trait so that adding new back
 - State machine loop engine with agent and hook steps
 - Agent file format (Markdown + YAML frontmatter)
 - Loop file format (TOML)
-- Claude Code backend
+- Multi-backend support (Claude Code, Aider, Goose, ForgeCode, OpenHands, Opencode, Oh-my-pi, Pi, Antigravity ACP)
+- Output format negotiation (ACP > JSON > TEXT) with per-backend downgrade toggle
+- Per-backend streaming toggle
 - Pre-run validation
 - Real-time output streaming
 - Checkpoint and resume
@@ -400,7 +440,6 @@ The backend interface should be designed as a Rust trait so that adding new back
 - Memory or knowledge persistence across runs
 - Task tracking system
 - Concurrency control or lock files (users use git worktrees)
-- Multiple backend support (only Claude Code)
 - Config profiles
 - TUI or structured status display
 - Plugin or extension system
@@ -411,8 +450,7 @@ The backend interface should be designed as a Rust trait so that adding new back
 
 These are ideas that may be explored after v1 is stable:
 
-- **Deterministic completion signaling**: replace magic strings with exit codes or structured output
-- **Additional backends**: Gemini CLI, Codex, Amp, Copilot, custom commands
+- **Deterministic completion signaling**: replace magic strings with exit codes for TEXT-format backends
 - **Prebuilt binaries**: GitHub Releases alongside `cargo install`
 - **Workspace split**: if the binary accumulates heavy dependencies, split into lib + CLI crates
 - **Configurable verbosity**: `--quiet` and `--verbose` flags for output control
