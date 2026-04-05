@@ -31,7 +31,7 @@ async fn full_loop_run() {
     common::write_agent(&sd, "coder", &[("PASS", "Code complete")]);
     common::write_agent(
         &sd,
-        "reviewer",
+        "code_reviewer",
         &[("PASS", "Approved"), ("FAIL", "Needs work")],
     );
     common::write_hook(
@@ -61,7 +61,7 @@ PASS = "review"
 FAIL = "code"
 
 [steps.review]
-agent = "agents/reviewer.md"
+agent = "agents/code_reviewer.md"
 
 [steps.review.transitions]
 PASS = "LOOP_COMPLETE"

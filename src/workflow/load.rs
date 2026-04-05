@@ -399,7 +399,7 @@ mod tests {
             fail = "developer"
 
             [steps.reviewer]
-            agent = "agents/reviewer.md"
+            agent = "agents/code_reviewer.md"
             backend = "claude"
             max_retries = 3
 
@@ -454,7 +454,7 @@ mod tests {
 
         // Reviewer
         if let Step::Agent(reviewer) = &workflow.steps["reviewer"] {
-            assert_eq!(reviewer.agent, PathBuf::from("agents/reviewer.md"));
+            assert_eq!(reviewer.agent, PathBuf::from("agents/code_reviewer.md"));
             assert_eq!(
                 reviewer.backend,
                 Some(BackendStepConfig::Name("claude".into()))

@@ -29,7 +29,7 @@ model = "sonnet"
 DONE = "reviewer"
 
 [steps.reviewer]
-agent = "agents/reviewer.md"
+agent = "agents/code_reviewer.md"
 
 [steps.reviewer.transitions]
 APPROVED = "documenter"

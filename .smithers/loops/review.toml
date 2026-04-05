@@ -1,0 +1,20 @@
+name = "review"
+description = "Start with code review. If approved, finish. Otherwise loop through developer for fixes and back to reviewer."
+entry = "reviewer"
+max_iterations = 30
+
+[steps.reviewer]
+agent = "agents/code_reviewer.md"
+
+[steps.reviewer.transitions]
+APPROVED = "LOOP_COMPLETE"
+NEEDS_FIXES = "developer"
+
+[steps.developer]
+agent = "agents/developer.md"
+
+[steps.developer.backend]
+model = "sonnet"
+
+[steps.developer.transitions]
+DONE = "reviewer"

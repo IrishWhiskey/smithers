@@ -1,5 +1,5 @@
 ---
-name: reviewer
+name: code_reviewer
 description: Reviews code changes made by the developer agent and approves or requests fixes.
 outputs:
   APPROVED: The code meets all quality criteria and is ready to proceed.

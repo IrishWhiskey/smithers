@@ -11,7 +11,7 @@ const AGENT_DESIGN_REVIEWER: &str =
     include_str!("../../examples/scaffold/agents/design_reviewer.md");
 const AGENT_DEVELOPER: &str = include_str!("../../examples/scaffold/agents/developer.md");
 const AGENT_DOCUMENTER: &str = include_str!("../../examples/scaffold/agents/documenter.md");
-const AGENT_REVIEWER: &str = include_str!("../../examples/scaffold/agents/reviewer.md");
+const AGENT_CODE_REVIEWER: &str = include_str!("../../examples/scaffold/agents/code_reviewer.md");
 
 const LOOP_SIMPLE: &str = include_str!("../../examples/scaffold/loops/simple.toml");
 
@@ -36,7 +36,7 @@ pub fn init(target_dir: &Path) -> Result<(), SmithersError> {
     fs::write(agents_dir.join("design_reviewer.md"), AGENT_DESIGN_REVIEWER)?;
     fs::write(agents_dir.join("developer.md"), AGENT_DEVELOPER)?;
     fs::write(agents_dir.join("documenter.md"), AGENT_DOCUMENTER)?;
-    fs::write(agents_dir.join("reviewer.md"), AGENT_REVIEWER)?;
+    fs::write(agents_dir.join("code_reviewer.md"), AGENT_CODE_REVIEWER)?;
 
     // Write loop.
     fs::write(smithers_dir.join("loops").join("simple.toml"), LOOP_SIMPLE)?;
@@ -63,7 +63,7 @@ mod tests {
         assert!(smithers.join("agents").join("design_reviewer.md").is_file());
         assert!(smithers.join("agents").join("developer.md").is_file());
         assert!(smithers.join("agents").join("documenter.md").is_file());
-        assert!(smithers.join("agents").join("reviewer.md").is_file());
+        assert!(smithers.join("agents").join("code_reviewer.md").is_file());
         assert!(smithers.join("loops").join("simple.toml").is_file());
         assert!(smithers.join("hooks").is_dir());
         assert!(smithers.join(".gitignore").is_file());
@@ -139,7 +139,7 @@ mod tests {
             "design_reviewer.md",
             "developer.md",
             "documenter.md",
-            "reviewer.md",
+            "code_reviewer.md",
         ] {
             let content = fs::read_to_string(agents_dir.join(name)).unwrap();
             let agent = crate::agent::parse_agent(&content).unwrap();

@@ -206,7 +206,7 @@ pass = "reviewer"
 fail = "developer"
 
 [steps.reviewer]
-agent = "agents/reviewer.md"
+agent = "agents/code_reviewer.md"
 backend = "claude"
 max_retries = 3
 
@@ -229,7 +229,7 @@ Smithers uses a `.smithers/` directory at the project root, similar to how `.git
   agents/                  # Agent definition files (checked in)
     planner.md
     developer.md
-    reviewer.md
+    code_reviewer.md
   loops/                   # Loop/workflow definitions (checked in)
     tdd.toml
     review.toml
