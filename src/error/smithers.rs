@@ -5,6 +5,7 @@ use super::agent_parse::AgentParseError;
 use super::backend::BackendError;
 use super::config::ConfigError;
 use super::hook::HookError;
+use super::signal::InvalidSignal;
 use super::validation::ValidationResult;
 
 #[derive(thiserror::Error, Debug)]
@@ -59,6 +60,9 @@ pub enum SmithersError {
 
     #[error("interrupted by user (Ctrl-C)")]
     Interrupted,
+
+    #[error("invalid signal: {0}")]
+    InvalidSignal(#[from] InvalidSignal),
 
     #[error(transparent)]
     Io(#[from] io::Error),
