@@ -102,17 +102,75 @@ Actively look for code that should be refactored:
 - Clippy warnings that should be addressed
 - Formatting inconsistencies (`cargo fmt`)
 
-### 5. Decision
+### 5. Write Review Report
+
+Save a review report to the feature directory under `reviews/`:
+
+```bash
+# The feature directory lives under .smithers/features/<feature-name>/
+# Find it by looking for the active feature directory:
+FEATURE_DIR=$(ls -d .smithers/features/*/ 2>/dev/null | head -1)
+REVIEW_DIR="${FEATURE_DIR}reviews"
+mkdir -p "$REVIEW_DIR"
+
+# Determine the next review number
+NEXT=$(ls "$REVIEW_DIR"/review-*.md 2>/dev/null | wc -l)
+NEXT=$((NEXT + 1))
+REVIEW_FILE="${REVIEW_DIR}review-${NEXT}.md"
+```
+
+Write the report in this format:
+
+```markdown
+# Code Review: <branch-name>
+
+**Date**: <timestamp>
+**Base Branch**: <base-branch>
+**Files Changed**: X files (+Y/-Z lines)
+
+## Summary
+
+[2-3 sentence overview of the changes and issues found]
+
+## Critical Issues
+
+[List items or "None"]
+
+## Bugs & Logic Errors
+
+[List items or "None"]
+
+## Performance Concerns
+
+[List items or "None"]
+
+## Code Quality
+
+[List items or "None"]
+
+## Refactoring Opportunities
+
+[List items or "None"]
+
+## Style & Conventions
+
+[List items or "None"]
+```
+
+Each issue should include:
+
+- **File and line**: `src/engine.rs:45-52`
+- **Description**: Clear explanation of the problem
+
+### 6. Decision
 
 **If no issues are found:**
 
+- Write the report with all sections marked "None" and status `APPROVED`.
 - Output `APPROVED` on a line by itself.
-- Provide a brief summary of what was reviewed.
 
 **If issues are found:**
 
+- Write the report with all issues documented and status `NEEDS_FIXES`.
 - Output `NEEDS_FIXES` on a line by itself.
-- For each issue, include:
-  - **File and line**: `src/engine.rs:45-52`
-  - **Description**: Clear explanation of the problem
 - The developer agent will receive your feedback and address the issues.
