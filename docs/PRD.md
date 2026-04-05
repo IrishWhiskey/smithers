@@ -355,6 +355,10 @@ Smithers supports multiple AI agent CLIs as backends. Each backend implements a 
 | Backend | CLI Command | Notes |
 |---------|-------------|-------|
 | **Claude Code** | `claude` | `--print` mode, stdin prompt delivery |
+| **Codex** | `codex` | OpenAI's coding agent CLI |
+| **Cursor CLI** | `cursor` | Cursor's agent CLI |
+| **Charm's Crush** | `crush` | Charm's AI coding agent |
+| **Mistral Vbe** | `mistral` | Mistral's agent CLI |
 | **Aider** | `aider` | LLM-powered coding assistant |
 | **Goose** | `goose` | AI coding agent by Block |
 | **OpenHands** | `openhands` | Open-source coding agent (formerly OpenDevin) |
@@ -452,7 +456,7 @@ The backend interface is a Rust trait. Adding a new backend is a matter of imple
 These are ideas that may be explored after v1 is stable:
 
 - **Deterministic completion signaling**: replace magic strings with exit codes for TEXT-format backends
-- **Additional backend implementations**: Aider, Goose, ForgeCode, OpenHands, Opencode, Oh-my-pi, Pi, Antigravity ACP (trait is designed, implementations are post-v1)
+- **Additional backend implementations**: Codex, Cursor CLI, Charm's Crush, Mistral Vbe, Aider, Goose, ForgeCode, OpenHands, Opencode, Oh-my-pi, Pi, Antigravity ACP (trait is designed, implementations are post-v1)
 - **Prebuilt binaries**: GitHub Releases alongside `cargo install`
 - **Workspace split**: if the binary accumulates heavy dependencies, split into lib + CLI crates
 - **Configurable verbosity**: `--quiet` and `--verbose` flags for output control
