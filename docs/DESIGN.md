@@ -274,6 +274,8 @@ When `streaming = true` (the default), backend output is streamed line-by-line t
 | **Pi** | `pi` | TEXT | AI assistant CLI |
 | **Antigravity ACP** | `antigravity` | ACP | ACP-native agent (ACP-only) |
 
+Each backend is implemented as a separate subdirectory within `src/backend/` (e.g., `claude_code/`, `aider/`, `goose/`). All backends share the same `Backend` trait — the engine is backend-agnostic. Adding a new backend requires only implementing the trait and registering it in the backend factory.
+
 ### 5.4 Claude Code Implementation
 
 ```rust
