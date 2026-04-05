@@ -68,7 +68,11 @@ Parsed from `.smithers/config.toml`.
 #[derive(Deserialize)]
 struct Config {
     backend: BackendConfig,
+    #[serde(default = "default_max_retries")]
+    max_retries: u32,
 }
+
+fn default_max_retries() -> u32 { 5 }
 
 #[derive(Deserialize)]
 struct BackendConfig {
@@ -83,6 +87,8 @@ struct BackendDef {
     args: Vec<String>,
 }
 ```
+
+`max_retries` is a global default that applies to any agent step that does not specify its own `max_retries` value in the loop TOML. It defaults to 5 via `#[serde(default)]` so that `config.toml` files without this field still parse correctly.
 
 The `#[serde(flatten)]` on `backends` allows the TOML to use `[backend.claude]` sections naturally, while the `default` field lives at the `[backend]` level.
 
@@ -129,12 +135,9 @@ enum Step {
 struct AgentStep {
     agent: PathBuf,
     backend: Option<String>,
-    #[serde(default = "default_max_retries")]
-    max_retries: u32,
+    max_retries: Option<u32>,
     transitions: HashMap<String, String>,
 }
-
-fn default_max_retries() -> u32 { 2 }
 
 #[derive(Deserialize)]
 struct HookStep {
@@ -143,7 +146,7 @@ struct HookStep {
 }
 ```
 
-`max_retries` defaults to 2 via `#[serde(default)]` so that agent steps without an explicit value still have bounded retries rather than failing to parse.
+`max_retries` is `Option<u32>` on the step — when omitted in the loop TOML, the engine falls back to `Config.max_retries` (which itself defaults to 5). This allows a global default in `config.toml` with per-step overrides in the loop TOML.
 
 The `Step` enum uses `#[serde(untagged)]` — serde distinguishes the variants by the presence of the `agent` or `hook` key. `HookStep.transitions` uses `IndexMap` because exit-code-to-signal mapping depends on declaration order.
 
@@ -267,6 +270,7 @@ fn run(workflow, config, feature, resume) -> Result<()>:
         match step.type:
             Agent =>
                 retries = 0
+                max_retries = step.max_retries.unwrap_or(config.max_retries)
                 loop:  // retry loop
                     result = run_agent_step(step, agents, last_output, backend_pool)
                     match result:
@@ -274,10 +278,10 @@ fn run(workflow, config, feature, resume) -> Result<()>:
                             write_checkpoint(feature, workflow, step, sig, iteration)
                             last_output = captured output
                             break
-                        Err(InvalidSignal) if retries < step.max_retries =>
+                        Err(InvalidSignal) if retries < max_retries =>
                             retries += 1
                             inject error context into prompt, retry
-                        Err(BackendError) if retries < step.max_retries =>
+                        Err(BackendError) if retries < max_retries =>
                             retries += 1
                             retry (no prompt injection — backend didn't run)
                         Err(e) =>
@@ -762,6 +766,9 @@ default = "claude"
 [backend.claude]
 command = "claude"
 args = ["--print"]
+
+# Global default for agent step retries (overridable per-step in loop TOML)
+max_retries = 5
 ```
 
 **`.smithers/agents/example.md`**
@@ -786,7 +793,6 @@ max_iterations = 5
 
 [steps.greet]
 agent = "agents/example.md"
-max_retries = 2
 
 [steps.greet.transitions]
 DONE = "check"

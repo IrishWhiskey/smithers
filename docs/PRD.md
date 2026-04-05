@@ -88,7 +88,7 @@ When a step fails (invalid output, hook failure, backend crash):
 ### Safety Rails
 
 - **Max iterations** (global): hard cap on total steps executed across the entire loop run
-- **Max retries** (per step): prevents any single step from looping forever — a common failure mode in existing orchestrators
+- **Max retries** (global default, overridable per step): prevents any single step from looping forever — a common failure mode in existing orchestrators. Defaults to 5 if not specified in `config.toml`
 
 ---
 
@@ -225,7 +225,7 @@ Smithers uses a `.smithers/` directory at the project root, similar to how `.git
 
 ```
 .smithers/
-  config.toml              # Global defaults (default backend, max_iterations, etc.)
+  config.toml              # Global defaults (default backend, max_retries, etc.)
   agents/                  # Agent definition files (checked in)
     planner.md
     developer.md
@@ -363,6 +363,9 @@ default = "claude"
 [backend.claude]
 command = "claude"
 args = ["--print"]
+
+# Global default for agent step retries (overridable per-step in loop TOML)
+max_retries = 5
 ```
 
 Per-step overrides are supported in loop TOML files via the `backend` field on each step.
