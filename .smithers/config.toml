@@ -2,8 +2,8 @@
 default = "claude"
 model = "opus"
 
-[backend.params]
-effort = "high"
-
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
+
+[backend.params]
+effort = "high"

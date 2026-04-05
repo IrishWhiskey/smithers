@@ -6,6 +6,9 @@ max_iterations = 50
 [steps.designer]
 agent = "agents/designer.md"
 
+[steps.designer.backend]
+model = "sonnet"
+
 [steps.designer.transitions]
 DESIGN_DONE = "design_reviewer"
 
@@ -18,6 +21,9 @@ NEEDS_REVISION = "designer"
 
 [steps.developer]
 agent = "agents/developer.md"
+
+[steps.developer.backend]
+model = "sonnet"
 
 [steps.developer.transitions]
 DONE = "reviewer"

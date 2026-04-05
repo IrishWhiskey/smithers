@@ -1,9 +1,9 @@
 [backend]
 default = "claude"
-# model = "sonnet"    # Optional: global default model for all steps
-
-# [backend.params]
-# effort = "high"     # Optional: global default params for all steps
+model = "opus"
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
+
+[backend.params]
+effort = "high"
