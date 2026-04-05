@@ -48,7 +48,7 @@ src/engine/
 src/backend/
   mod.rs              # Re-exports
   trait.rs            # Backend trait definition
-  claude_code.rs      # Claude Code implementation
+  claude_code/        # Claude Code implementation
   ...
 
 src/error/
