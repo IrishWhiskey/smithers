@@ -16,7 +16,7 @@ use crate::workflow::{AgentStep, Step, Workflow};
 
 use super::hook_signal::signal_from_exit_status;
 use super::parse_signal::parse_signal;
-use super::prompt::assemble_prompt;
+use super::prompt::{assemble_prompt, PromptContext};
 use super::tee_stdout::tee_stdout;
 
 /// Runs the engine loop with automatic SIGINT handling.
@@ -145,6 +145,9 @@ async fn run_loop(
     };
 
     let mut last_output: Option<String> = initial_last_output;
+    // Track the signal that triggers the next step so the prompt can
+    // include it as machine-generated context.
+    let mut incoming_signal: Option<String> = None;
 
     // Main loop.
     while iteration < workflow.max_iterations {
@@ -169,6 +172,11 @@ async fn run_loop(
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
                 let invoke_params = resolve_invoke_params(agent_step, config);
 
+                let prompt_ctx = PromptContext {
+                    step_name: &current_step_name,
+                    incoming_signal: incoming_signal.as_deref(),
+                };
+
                 let (sig, output) = execute_agent_step(
                     &AgentStepContext {
                         agent,
@@ -176,6 +184,7 @@ async fn run_loop(
                         invoke_params: &invoke_params,
                         max_retries,
                         step_name: &current_step_name,
+                        prompt_ctx: &prompt_ctx,
                     },
                     prompt,
                     last_output.as_deref(),
@@ -224,6 +233,7 @@ async fn run_loop(
             },
         )?;
         last_output = Some(step_output);
+        incoming_signal = Some(signal.clone());
 
         if next == "LOOP_COMPLETE" {
             eprintln!("  Signal: {signal} -> LOOP_COMPLETE");
@@ -251,6 +261,7 @@ struct AgentStepContext<'a> {
     invoke_params: &'a InvokeParams,
     max_retries: u32,
     step_name: &'a str,
+    prompt_ctx: &'a PromptContext<'a>,
 }
 
 /// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
@@ -276,6 +287,7 @@ async fn execute_agent_step(
             task_prompt,
             last_output,
             retry_context.as_deref(),
+            ctx.prompt_ctx,
         );
         let result = backend
             .invoke(&prompt, *format, true, ctx.invoke_params)

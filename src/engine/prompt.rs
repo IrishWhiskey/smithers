@@ -4,17 +4,32 @@ use crate::agent::Agent;
 ///
 /// The prompt is built in this order:
 /// 1. Agent prompt body (system prompt — defines agent role and behavior)
-/// 2. Task prompt (the user's --prompt — defines what needs to be done)
-/// 3. Previous step output (if present and non-empty)
-/// 4. Output signal definitions (always)
-/// 5. Retry context (if present)
+/// 2. Context section (agent name, step name, incoming signal — machine-generated framing)
+/// 3. Task prompt (the user's --prompt — defines what needs to be done)
+/// 4. Previous step output (if present and non-empty)
+/// 5. Output signal definitions (always)
+/// 6. Retry context (if present)
 pub fn assemble_prompt(
     agent: &Agent,
     task_prompt: &str,
     last_output: Option<&str>,
     retry_context: Option<&str>,
+    context: &PromptContext<'_>,
 ) -> String {
     let mut prompt = agent.prompt_body.clone();
+
+    // Context — machine-generated framing so the agent knows why it was activated.
+    prompt.push_str("\n\n## Context\n\n");
+    prompt.push_str(&format!(
+        "You are the **{}** agent, activated on step **{}**.",
+        agent.name, context.step_name,
+    ));
+    if let Some(signal) = context.incoming_signal {
+        prompt.push_str(&format!(
+            "\nThe previous step emitted signal **{}** to activate you.",
+            signal,
+        ));
+    }
 
     // Task prompt — the user's actual request.
     prompt.push_str("\n\n## Task\n\n");
@@ -53,6 +68,18 @@ pub fn assemble_prompt(
     prompt
 }
 
+/// Machine-generated context for an agent step invocation.
+///
+/// Provides structural framing so the agent knows its identity within the
+/// workflow and why it was activated, independent of the agent's own prompt body.
+pub struct PromptContext<'a> {
+    /// The workflow step name (e.g., "developer", "reviewer").
+    pub step_name: &'a str,
+    /// The signal from the previous step that triggered the transition to this step
+    /// (e.g., "NEEDS_FIXES"). `None` for the workflow entry step.
+    pub incoming_signal: Option<&'a str>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,12 +98,21 @@ mod tests {
         }
     }
 
+    fn default_context<'a>() -> PromptContext<'a> {
+        PromptContext {
+            step_name: "test-step",
+            incoming_signal: None,
+        }
+    }
+
     #[test]
     fn no_previous_output_no_retry() {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
-        let result = assemble_prompt(&agent, "Fix the login bug", None, None);
+        let ctx = default_context();
+        let result = assemble_prompt(&agent, "Fix the login bug", None, None, &ctx);
 
         assert!(result.starts_with("You are a code reviewer."));
+        assert!(result.contains("## Context"));
         assert!(result.contains("## Task"));
         assert!(result.contains("Fix the login bug"));
         assert!(!result.contains("## Previous Step Output"));
@@ -89,7 +125,14 @@ mod tests {
     #[test]
     fn with_previous_output() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
-        let result = assemble_prompt(&agent, "Fix the login bug", Some("All tests passed"), None);
+        let ctx = default_context();
+        let result = assemble_prompt(
+            &agent,
+            "Fix the login bug",
+            Some("All tests passed"),
+            None,
+            &ctx,
+        );
 
         assert!(result.contains("## Previous Step Output"));
         assert!(result.contains("All tests passed"));
@@ -98,7 +141,8 @@ mod tests {
     #[test]
     fn empty_previous_output_omitted() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
-        let result = assemble_prompt(&agent, "Fix the login bug", Some(""), None);
+        let ctx = default_context();
+        let result = assemble_prompt(&agent, "Fix the login bug", Some(""), None, &ctx);
 
         assert!(!result.contains("## Previous Step Output"));
     }
@@ -106,11 +150,13 @@ mod tests {
     #[test]
     fn with_retry_context() {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
+        let ctx = default_context();
         let result = assemble_prompt(
             &agent,
             "Fix the login bug",
             None,
             Some("Your previous response did not contain a valid output signal."),
+            &ctx,
         );
 
         assert!(result.contains("## Retry Required"));
@@ -129,7 +175,8 @@ mod tests {
             ("BETA", "Second"),
             ("GAMMA", "Third"),
         ]);
-        let result = assemble_prompt(&agent, "Fix the login bug", None, None);
+        let ctx = default_context();
+        let result = assemble_prompt(&agent, "Fix the login bug", None, None, &ctx);
 
         let alpha_pos = result.find("- ALPHA:").unwrap();
         let beta_pos = result.find("- BETA:").unwrap();
@@ -141,22 +188,58 @@ mod tests {
     #[test]
     fn all_sections_correct_order() {
         let agent = make_agent(vec![("PASS", "Code is good"), ("FAIL", "Changes needed")]);
+        let ctx = default_context();
         let result = assemble_prompt(
             &agent,
             "Fix the login bug",
             Some("previous output here"),
             Some("Your previous response did not contain a valid output signal."),
+            &ctx,
         );
 
         let body_pos = result.find("You are a code reviewer.").unwrap();
+        let context_pos = result.find("## Context").unwrap();
         let task_pos = result.find("## Task").unwrap();
         let prev_pos = result.find("## Previous Step Output").unwrap();
         let signals_pos = result.find("## Output Signals").unwrap();
         let retry_pos = result.find("## Retry Required").unwrap();
 
-        assert!(body_pos < task_pos);
+        assert!(body_pos < context_pos);
+        assert!(context_pos < task_pos);
         assert!(task_pos < prev_pos);
         assert!(prev_pos < signals_pos);
         assert!(signals_pos < retry_pos);
+    }
+
+    #[test]
+    fn context_without_incoming_signal() {
+        let agent = make_agent(vec![("DONE", "Task complete")]);
+        let ctx = PromptContext {
+            step_name: "reviewer",
+            incoming_signal: None,
+        };
+        let result = assemble_prompt(&agent, "Review the code", None, None, &ctx);
+
+        assert!(
+            result.contains("You are the **test-agent** agent, activated on step **reviewer**.")
+        );
+        assert!(!result.contains("The previous step emitted signal"));
+    }
+
+    #[test]
+    fn context_with_incoming_signal() {
+        let agent = make_agent(vec![("DONE", "Task complete")]);
+        let ctx = PromptContext {
+            step_name: "developer",
+            incoming_signal: Some("NEEDS_FIXES"),
+        };
+        let result = assemble_prompt(&agent, "Fix the issues", None, None, &ctx);
+
+        assert!(
+            result.contains("You are the **test-agent** agent, activated on step **developer**.")
+        );
+        assert!(
+            result.contains("The previous step emitted signal **NEEDS_FIXES** to activate you.")
+        );
     }
 }
