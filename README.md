@@ -104,4 +104,4 @@ cargo fmt --check    # Check formatting
 
 ## License
 
-TBD
+MIT — see [LICENSE](LICENSE) for details.
