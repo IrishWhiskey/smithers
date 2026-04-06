@@ -973,7 +973,8 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "wrong-loop".into(),
             current_step: "code".into(),
-            last_output: "done".into(),
+            last_signal: "done".into(),
+            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };
@@ -995,7 +996,8 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "test-loop".into(),
             current_step: "deleted_step".into(),
-            last_output: "done".into(),
+            last_signal: "done".into(),
+            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };
@@ -1016,7 +1018,8 @@ mod tests {
         let checkpoint = Checkpoint {
             loop_name: "test-loop".into(),
             current_step: "code".into(),
-            last_output: "done".into(),
+            last_signal: "done".into(),
+            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };

@@ -122,7 +122,7 @@ DONE = "LOOP_COMPLETE"
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_output, "DONE");
+    assert_eq!(cp.last_signal, "DONE");
     assert_eq!(cp.iteration, 1);
 }
 
@@ -181,7 +181,7 @@ FAIL = "work"
     assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_output, "PASS");
+    assert_eq!(cp.last_signal, "PASS");
 }
 
 /// Mock backend always emits invalid output. Verify abort with MaxRetries.
@@ -324,7 +324,8 @@ FAIL = "step_b"
         &Checkpoint {
             loop_name: "resume-loop".to_string(),
             current_step: "step_a".to_string(),
-            last_output: "PASS".to_string(),
+            last_signal: "PASS".to_string(),
+            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
         },
@@ -349,7 +350,7 @@ FAIL = "step_b"
 
     let cp = read_checkpoint(&feature_dir).unwrap();
     assert_eq!(cp.current_step, "step_b");
-    assert_eq!(cp.last_output, "PASS");
+    assert_eq!(cp.last_signal, "PASS");
     assert_eq!(cp.iteration, 2);
 }
 
@@ -409,7 +410,8 @@ PASS = "LOOP_COMPLETE"
         &Checkpoint {
             loop_name: "test-loop".to_string(),
             current_step: "deleted_step".to_string(),
-            last_output: "PASS".to_string(),
+            last_signal: "PASS".to_string(),
+            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
         },
@@ -467,7 +469,7 @@ FAIL = "check"
     assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_output, "PASS");
+    assert_eq!(cp.last_signal, "PASS");
 }
 
 /// Hook exit 1 → second transition key is followed.
@@ -512,7 +514,7 @@ FAIL = "LOOP_COMPLETE"
     );
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-    assert_eq!(cp.last_output, "FAIL");
+    assert_eq!(cp.last_signal, "FAIL");
 }
 
 /// Hook receives the previous step's output on stdin.

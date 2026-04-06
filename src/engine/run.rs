@@ -119,35 +119,46 @@ async fn run_loop(
     std::fs::create_dir_all(&feature_dir)?;
 
     // Resolve starting step and iteration.
-    let (mut current_step_name, mut iteration, initial_last_output) = match checkpoint {
-        Some(cp) => {
-            let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
-                SmithersError::CheckpointStale {
-                    step: cp.current_step.clone(),
+    let (mut current_step_name, mut iteration, initial_last_output, initial_incoming_signal) =
+        match checkpoint {
+            Some(cp) => {
+                let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
+                    SmithersError::CheckpointStale {
+                        step: cp.current_step.clone(),
+                    }
+                })?;
+                let next = match step {
+                    Step::Agent(a) => a.transitions.get(&cp.last_signal),
+                    Step::Hook(h) => h.transitions.get(&cp.last_signal),
                 }
-            })?;
-            let next = match step {
-                Step::Agent(a) => a.transitions.get(&cp.last_output),
-                Step::Hook(h) => h.transitions.get(&cp.last_output),
+                .ok_or_else(|| SmithersError::CheckpointStale {
+                    step: cp.current_step.clone(),
+                })?;
+                if next == "LOOP_COMPLETE" {
+                    return Ok(());
+                }
+                // Use the checkpoint's raw step output so the resumed step
+                // receives the actual previous output rather than the signal
+                // name or the current task prompt.
+                let last_output = if cp.last_output.is_empty() {
+                    None
+                } else {
+                    Some(cp.last_output.clone())
+                };
+                (
+                    next.clone(),
+                    cp.iteration,
+                    last_output,
+                    Some(cp.last_signal.clone()),
+                )
             }
-            .ok_or_else(|| SmithersError::CheckpointStale {
-                step: cp.current_step.clone(),
-            })?;
-            if next == "LOOP_COMPLETE" {
-                return Ok(());
-            }
-            // Use the checkpoint signal as initial last_output so the resumed
-            // step receives context about what happened before the checkpoint.
-            // The full raw output is not persisted, so this is best-effort.
-            (next.clone(), cp.iteration, Some(cp.last_output.clone()))
-        }
-        None => (workflow.entry.clone(), 0, None),
-    };
+            None => (workflow.entry.clone(), 0, None, None),
+        };
 
     let mut last_output: Option<String> = initial_last_output;
     // Track the signal that triggers the next step so the prompt can
     // include it as machine-generated context.
-    let mut incoming_signal: Option<String> = None;
+    let mut incoming_signal: Option<String> = initial_incoming_signal;
 
     // Main loop.
     while iteration < workflow.max_iterations {
@@ -228,7 +239,8 @@ async fn run_loop(
             &Checkpoint {
                 loop_name: workflow.name.clone(),
                 current_step: current_step_name.clone(),
-                last_output: signal.clone(),
+                last_signal: signal.clone(),
+                last_output: step_output.clone(),
                 iteration,
                 prompt: prompt.to_string(),
             },
@@ -526,7 +538,7 @@ mod tests {
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
         assert_eq!(cp.loop_name, "test-loop");
         assert_eq!(cp.current_step, "code");
-        assert_eq!(cp.last_output, "PASS");
+        assert_eq!(cp.last_signal, "PASS");
         assert_eq!(cp.iteration, 1);
         assert_eq!(cp.prompt, "Fix the bug");
     }
@@ -782,7 +794,7 @@ mod tests {
         assert!(result.is_ok(), "expected Ok, got: {result:?}");
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-        assert_eq!(cp.last_output, "PASS");
+        assert_eq!(cp.last_signal, "PASS");
     }
 
     // ── Hook: exit 1 follows second (fail) transition ───────────────
@@ -824,7 +836,7 @@ mod tests {
         );
 
         let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
-        assert_eq!(cp.last_output, "FAIL");
+        assert_eq!(cp.last_signal, "FAIL");
     }
 
     // ── last_output propagation: agent → hook ───────────────────────
@@ -960,7 +972,8 @@ mod tests {
             &Checkpoint {
                 loop_name: "test-loop".to_string(),
                 current_step: "step_a".to_string(),
-                last_output: "PASS".to_string(),
+                last_signal: "PASS".to_string(),
+                last_output: String::new(),
                 iteration: 1,
                 prompt: "Fix the bug".to_string(),
             },
@@ -1005,7 +1018,7 @@ mod tests {
         // Checkpoint should now reflect step_b completing at iteration 2.
         let cp = read_checkpoint(&feature_dir).unwrap();
         assert_eq!(cp.current_step, "step_b");
-        assert_eq!(cp.last_output, "PASS");
+        assert_eq!(cp.last_signal, "PASS");
         assert_eq!(cp.iteration, 2);
     }
 }

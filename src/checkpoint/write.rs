@@ -24,7 +24,8 @@ mod tests {
         Checkpoint {
             loop_name: "tdd".into(),
             current_step: "run-tests".into(),
-            last_output: "pass".into(),
+            last_signal: "pass".into(),
+            last_output: "test output".into(),
             iteration: 7,
             prompt: "Add OAuth login".into(),
         }
@@ -41,7 +42,8 @@ mod tests {
         let parsed: toml::Value = toml::from_str(&content).unwrap();
         assert_eq!(parsed["loop"].as_str().unwrap(), "tdd");
         assert_eq!(parsed["current_step"].as_str().unwrap(), "run-tests");
-        assert_eq!(parsed["last_output"].as_str().unwrap(), "pass");
+        assert_eq!(parsed["last_signal"].as_str().unwrap(), "pass");
+        assert_eq!(parsed["last_output"].as_str().unwrap(), "test output");
         assert_eq!(parsed["iteration"].as_integer().unwrap(), 7);
     }
 
@@ -54,6 +56,7 @@ mod tests {
 
         let content = fs::read_to_string(dir.path().join("checkpoint.toml")).unwrap();
         assert!(content.contains("loop = "));
+        assert!(content.contains("last_signal = "));
         assert!(content.contains("last_output = "));
         assert!(!content.contains("loop_name"));
     }
