@@ -23,12 +23,15 @@ echo "Thinking about it..."
 echo "PASS"
 ```
 
-This is configured as a backend in `config.toml`:
+This is configured as a custom backend in `config.toml`:
 
 ```toml
-[backend.mock]
+[backend]
+name = "mock"
+
+[backend.custom.mock]
 command = "bash"
-args = ["mock-backend.sh"]
+invariant_args = ["mock-backend.sh"]
 ```
 
 Integration tests exercise:

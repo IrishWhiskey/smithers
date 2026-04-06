@@ -6,7 +6,7 @@ Built with `clap` derive macros.
 #[derive(Parser)]
 #[command(name = "smithers")]
 enum Cli {
-    /// Scaffold a new .smithers/ directory with examples
+    /// Scaffold a new .smithers/ directory with agents and loop
     Init,
     /// Run a workflow loop
     Run {
@@ -36,7 +36,9 @@ Notes:
 
 ## `smithers init` Scaffold
 
-The `init` command writes a complete, runnable example so the user can `smithers run` immediately after init.
+The `init` command writes a complete, runnable example so the user can `smithers run` immediately after init. If a `.smithers/` directory already exists, init returns `SmithersError::AlreadyInitialized`.
+
+All scaffold content is embedded in the binary via `include_str!()` macros pointing to `examples/scaffold/`.
 
 ### Generated Files
 
@@ -44,59 +46,31 @@ The `init` command writes a complete, runnable example so the user can `smithers
 ```toml
 [backend]
 name = "claude"
+model = "opus"
 
-[backend.claude]
-command = "claude"
-args = ["--print"]
-# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
-# streaming = false          # Optional: disable streaming (default: true)
+[backend.params]
+effort = "high"
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
 ```
 
-**`.smithers/agents/example.md`**
-```markdown
----
-name: example
-description: An example agent that greets the user
-outputs:
-  DONE: The greeting has been delivered.
----
+**`.smithers/agents/`** — Five agents for a design-implement-review workflow:
+- `designer.md` — Produces a software design document
+- `design_reviewer.md` — Reviews the design and approves or requests revisions
+- `developer.md` — Implements the feature using TDD
+- `code_reviewer.md` — Reviews code changes and approves or requests fixes
+- `documenter.md` — Updates project documentation
 
-# Instructions
-
-Say hello and introduce yourself as a Smithers example agent.
+**`.smithers/loops/simple.toml`** — A multi-step workflow:
+```
+designer → design_reviewer → developer → reviewer → documenter → LOOP_COMPLETE
+                 ↓                          ↓
+              designer                   developer
+           (on NEEDS_REVISION)        (on NEEDS_FIXES)
 ```
 
-**`.smithers/loops/example.toml`**
-```toml
-name = "example"
-entry = "greet"
-max_iterations = 5
-
-[steps.greet]
-agent = "agents/example.md"
-
-[steps.greet.transitions]
-DONE = "check"
-
-[steps.check]
-hook = "hooks/example.sh"
-
-[steps.check.transitions]
-PASS = "LOOP_COMPLETE"
-FAIL = "greet"
-```
-
-This wires the example agent into a hook step, demonstrating both step types and a transition cycle (the hook can send control back to the agent on failure).
-
-**`.smithers/hooks/example.sh`**
-```bash
-#!/usr/bin/env bash
-echo "Hook executed successfully"
-exit 0
-```
+**`.smithers/hooks/`** — Empty directory (placeholder for user-created hooks).
 
 **`.smithers/.gitignore`**
 ```
@@ -111,7 +85,7 @@ features/
 |------|---------|
 | 0 | Loop completed successfully (`LOOP_COMPLETE` reached) |
 | 1 | Pre-run validation failed (includes missing config, checkpoint-not-found on resume, stale checkpoint) |
-| 2 | Loop aborted (max iterations or max retries exceeded) |
-| 3 | Runtime error (backend crash, I/O failure, `.smithers/` not found, etc.) |
+| 2 | Loop aborted (max iterations exceeded, max retries exhausted, or no transition defined for signal) |
+| 3 | Other runtime error (backend crash, I/O failure, `.smithers/` not found, etc.) |
 
 Distinct exit codes let callers (scripts, CI) handle each case differently.

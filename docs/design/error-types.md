@@ -15,8 +15,8 @@ enum SmithersError {
     #[error("workflow parse error in {path}: {source}")]
     WorkflowParse { path: PathBuf, source: toml::de::Error },
 
-    #[error("step '{step}' exhausted retries ({retries}/{max_retries})")]
-    MaxRetries { step: String, retries: u32, max_retries: u32 },
+    #[error("step '{step}' exhausted retries ({retries}/{max_retries}): {last_error}")]
+    MaxRetries { step: String, retries: u32, max_retries: u32, last_error: String },
 
     #[error("loop hit max iterations ({max})")]
     MaxIterations { max: u32 },
@@ -26,6 +26,9 @@ enum SmithersError {
 
     #[error("hook error: {0}")]
     Hook(#[from] HookError),
+
+    #[error(".smithers/ directory already exists at {path}")]
+    AlreadyInitialized { path: PathBuf },
 
     #[error("no .smithers/ directory found (run `smithers init` to create one)")]
     SmithersDirNotFound,
@@ -39,8 +42,14 @@ enum SmithersError {
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
 
+    #[error("no transition defined for signal '{signal}' in step '{step}'")]
+    NoTransitionForSignal { step: String, signal: String },
+
     #[error("interrupted by user (Ctrl-C)")]
     Interrupted,
+
+    #[error("invalid signal: {0}")]
+    InvalidSignal(#[from] InvalidSignal),
 
     #[error(transparent)]
     Io(#[from] std::io::Error),
@@ -53,6 +62,12 @@ enum BackendError {
 
     #[error("process exited with code {code}")]
     ProcessFailed { code: i32 },
+
+    #[error("unsupported backend: '{name}'")]
+    UnsupportedBackend { name: String },
+
+    #[error("backend supports no output formats")]
+    NoSupportedFormats,
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

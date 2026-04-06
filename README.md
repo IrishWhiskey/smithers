@@ -32,12 +32,12 @@ cargo install --path .
 smithers init
 ```
 
-This creates a `.smithers/` directory with example config, an agent, a loop, and a hook -- everything needed for a working run.
+This creates a `.smithers/` directory with a config, five agents (designer, design reviewer, developer, code reviewer, documenter), and a `simple` loop wiring them into a design-implement-review workflow.
 
 ### Run a workflow
 
 ```bash
-smithers run --loop example --feature my-feature
+smithers run --loop simple --feature my-feature --prompt "Add OAuth login support"
 ```
 
 Smithers validates the entire workflow before invoking any backend, then executes the state machine step-by-step. Output streams to your terminal in real-time.
@@ -50,16 +50,34 @@ If a run is interrupted (Ctrl-C, crash, etc.), resume from the last checkpoint:
 smithers run --feature my-feature --resume
 ```
 
+Both `--loop` and `--prompt` are inferred from the checkpoint on resume (they can still be overridden).
+
 ## Project Layout
 
 ```
 .smithers/
-  config.toml              # Backend configuration
+  config.toml              # Backend configuration (name, model, params)
   agents/                  # Agent prompt definitions (.md)
   loops/                   # Workflow state machines (.toml)
   hooks/                   # Shell script hooks
   features/                # Per-feature working directories (gitignored)
 ```
+
+## Configuration
+
+```toml
+[backend]
+name = "claude"
+model = "opus"               # optional global default model
+
+[backend.params]
+effort = "high"              # backend-specific key-value pairs
+
+max_retries = 5              # overridable per-step in loop TOML
+# max_output_bytes = 51200   # max previous step output in prompts (default 50 KB)
+```
+
+Per-step model and params overrides are supported in loop TOML files.
 
 ## Exit Codes
 
@@ -67,8 +85,8 @@ smithers run --feature my-feature --resume
 |------|---------|
 | 0 | Workflow completed successfully |
 | 1 | Validation failed |
-| 2 | Loop aborted (max iterations or retries exceeded) |
-| 3 | Runtime error |
+| 2 | Loop aborted (max iterations, retries exhausted, or missing transition) |
+| 3 | Other runtime error |
 
 ## Documentation
 

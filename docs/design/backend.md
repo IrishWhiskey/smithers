@@ -41,7 +41,7 @@ Backend parameters are resolved per-step using a layered config with the resolut
 ```rust
 InvokeParams {
     model: step.backend.model OR config.backend.model OR None,
-    params: step.backend.params OR empty,
+    params: config.backend.params MERGED WITH step.backend.params (step wins),
 }
 ```
 
@@ -78,9 +78,9 @@ The three formats, in order of fidelity:
 
 | Format | Description | Signal extraction |
 |--------|-------------|-------------------|
-| **ACP** | Agent Communication Protocol — structured JSON with metadata (cost, tokens, timing) | Signal parsed from a dedicated `signal` field in the JSON envelope |
-| **JSON** | Structured JSON output (no ACP envelope) | Signal parsed from a `signal` field in the JSON object |
-| **TEXT** | Plain text output | Last-match signal parsing (current v1 behavior — scan lines in reverse) |
+| **ACP** | Agent Communication Protocol — stream-json with metadata (cost, tokens, timing) | Text extracted from assistant message content blocks, then scanned with last-match |
+| **JSON** | Structured JSON output (no ACP envelope) | Attempts `signal` field in JSON; falls back to last-match text scanning |
+| **TEXT** | Plain text output | Last-match signal parsing (scan lines in reverse) |
 
 ACP is the highest-fidelity format because it provides structured metadata alongside the signal, enabling future features like cost tracking and timing analysis. JSON is a middle ground — structured output without the full ACP envelope. TEXT is the simplest and most universal — any CLI that prints to stdout works.
 
@@ -116,7 +116,7 @@ To add a new known backend, implement the `Backend` trait in a new file within `
 
 | Backend | CLI Command | Supported Formats | Notes |
 |---------|-------------|-------------------|-------|
-| **Claude Code** | `claude` | ACP, JSON, TEXT | `--print` for text mode, `--output-format json` for JSON, ACP via `--output-format stream-json` |
+| **Claude Code** | `claude` | ACP, JSON, TEXT | `--print` for text mode, `--output-format json` for JSON, ACP via `--print --verbose --output-format stream-json` |
 
 Post-v1 candidates: Codex, Aider, Goose, Cursor CLI, ForgeCode, and others.
 
@@ -132,7 +132,7 @@ struct ClaudeCodeBackend;
 `ClaudeCodeBackend` has no configuration fields — all args are computed at invocation time:
 
 1. **Invariant args**: `--dangerously-skip-permissions` (always)
-2. **Format args**: `--print` (text), `--output-format json` (JSON), `--output-format stream-json` (ACP)
+2. **Format args**: `--print` (text), `--output-format json` (JSON), `--print --verbose --output-format stream-json` (ACP)
 3. **Model**: `--model <model>` if set in `InvokeParams`
 4. **Params**: `--<key> <value>` for each entry (e.g., `--effort high`)
 

@@ -1,11 +1,25 @@
 # Signal Parsing
 
-Signal parsing extracts a declared output signal from the raw backend output.
+Signal parsing extracts a declared output signal from the raw backend output. Parsing is **format-aware** — the strategy depends on the output format negotiated with the backend.
 
-## Algorithm
+## Format-Aware Dispatch
 
 ```
-fn parse_signal(output: &str, valid_signals: &[&str]) -> Result<String, InvalidSignal>:
+fn parse_signal(output: &str, valid_signals: &[&str], format: OutputFormat) -> Result<String, InvalidSignal>
+```
+
+| Format | Strategy |
+|--------|----------|
+| **TEXT** | Scan lines in reverse (last match wins) — see algorithm below |
+| **JSON** | Try to parse as JSON and extract a `signal` field; fall back to TEXT scanning if missing or invalid |
+| **ACP** | Parse stream-json lines, extract text from assistant message content blocks, then scan with TEXT strategy |
+
+For ACP format, non-JSON lines in the output are treated as plain text (supporting mixed output). All extracted text is buffered, then scanned with the TEXT algorithm.
+
+## TEXT Algorithm
+
+```
+fn parse_signal_text(output: &str, valid_signals: &[&str]) -> Result<String, InvalidSignal>:
     // Scan lines in reverse (last match wins)
     for line in output.lines().rev():
         trimmed = line.trim()

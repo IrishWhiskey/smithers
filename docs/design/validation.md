@@ -19,11 +19,10 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 11 | Backend CLI is found in `PATH` (for default and all referenced per-step backends) | Error |
 | 12 | Hook steps have at least 2 transitions | Error |
 | 13 | No step is named `LOOP_COMPLETE` (reserved as a transition target) | Error |
-| 14 | No backend is named `"default"` (conflicts with `#[serde(flatten)]`) | Error |
-| 15 | Steps unreachable from `entry` (not a transition target and not `entry`) | Warning |
-| 16 | On `--resume`: checkpoint file exists for the given feature | Error |
-| 17 | On `--resume`: checkpoint's `loop_name` matches `--loop` argument (if provided) | Error |
-| 18 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
+| 14 | Steps unreachable from `entry` (not a transition target and not `entry`) | Warning |
+| 15 | On `--resume`: checkpoint file exists for the given feature | Error |
+| 16 | On `--resume`: checkpoint's `loop_name` matches `--loop` argument (if provided) | Error |
+| 17 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
 
 ## Implementation
 
@@ -33,7 +32,7 @@ struct ValidationResult {
     warnings: Vec<ValidationWarning>,
 }
 
-fn validate(config: &Config, workflow: &Workflow, smithers_dir: &Path) -> ValidationResult
+fn validate(config: &Config, workflow: &Workflow, smithers_dir: &Path, checkpoint: Option<&Checkpoint>) -> ValidationResult
 ```
 
 Errors are fatal — `smithers run` exits non-zero. Warnings are printed but execution proceeds.

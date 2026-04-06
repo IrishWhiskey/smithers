@@ -57,3 +57,23 @@
 **Why**: If Smithers is killed (Ctrl-C, OOM, power loss) mid-write, a partially written checkpoint would corrupt resume. Rename is atomic on POSIX filesystems.
 
 **Trade-off**: Slightly more code than a direct `fs::write`. Worth it for correctness.
+
+---
+
+## Checkpoint Stores Raw Step Output
+
+**Decision**: Persist the raw stdout from the last completed step in the checkpoint alongside the signal name.
+
+**Why**: On resume, the next step needs the previous step's output for correct context propagation. Without it, the resumed step would run with `last_output = None`, losing context. This makes resume seamless — the resumed step sees exactly the same input it would have received in an uninterrupted run.
+
+**Trade-off**: Checkpoints can be large if a step produces verbose output (e.g., a full test suite). This is mitigated by the `max_output_bytes` config (default 50 KB), which truncates output in prompt assembly regardless of how much is stored in the checkpoint.
+
+---
+
+## Output Truncation in Prompts
+
+**Decision**: Truncate previous step output to `max_output_bytes` (default 50 KB) when assembling agent prompts.
+
+**Why**: A step that produces very large output (e.g., a verbose test suite) could consume the backend's entire context window, leaving no room for the agent's own instructions. Truncation is UTF-8 safe and appends a `[... output truncated ...]` marker.
+
+**Trade-off**: Agents lose visibility into output beyond the limit. Set `max_output_bytes = 0` to disable. Agents that need full output should read from the filesystem.

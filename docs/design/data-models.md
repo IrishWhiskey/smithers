@@ -10,15 +10,22 @@ struct Config {
     backend: BackendConfig,
     #[serde(default = "default_max_retries")]
     max_retries: u32,
+    /// Maximum bytes of previous step output included in prompts.
+    /// Defaults to 50 KB (51200). Set to 0 to disable truncation.
+    #[serde(default = "default_max_output_bytes")]
+    max_output_bytes: usize,
 }
 
 fn default_max_retries() -> u32 { 5 }
+fn default_max_output_bytes() -> usize { 50 * 1024 }
 
 #[derive(Deserialize)]
 struct BackendConfig {
     name: String,
     #[serde(default)]
     model: Option<String>,
+    #[serde(default)]
+    params: HashMap<String, String>,
     #[serde(default)]
     custom: HashMap<String, CustomBackendDef>,
 }
@@ -41,18 +48,26 @@ enum OutputFormat {
 
 The config is minimal for known backends — just `name` and optionally `model`. Known backends (e.g., `"claude"`) have their command and invariant args baked into code, so users don't need to configure them.
 
+`model` at the `[backend]` level is the global default model for all steps. Per-step overrides take precedence.
+
+`params` at the `[backend]` level provides global default key-value pairs passed to the backend CLI (e.g., `effort = "high"`). Per-step params are merged on top of these, with step-level values winning on conflict.
+
 Custom backends are defined under `[backend.custom.<name>]` with a `command` and optional `invariant_args`.
 
-`model` at the `[backend]` level is the global default model for all steps. Per-step overrides take precedence.
+`max_output_bytes` controls how many bytes of the previous step's raw output are included in the assembled prompt. Output exceeding this limit is truncated with a `[... output truncated ...]` marker. Defaults to 50 KB. Set to `0` to disable truncation.
 
 Example `config.toml`:
 
 ```toml
 [backend]
 name = "claude"
-model = "sonnet"          # optional global default
+model = "opus"            # optional global default
+
+[backend.params]
+effort = "high"           # backend-specific key-value pairs
 
 max_retries = 5
+# max_output_bytes = 51200  # default: 50 KB (0 = no limit)
 
 # Only needed for custom (non-built-in) backends:
 # [backend.custom.my-tool]
@@ -153,6 +168,7 @@ params = { effort = "high" } # backend-specific key-value pairs
 ```
 
 Resolution order for model: step.backend.model > config.backend.model > none.
+Resolution order for params: step.backend.params merged on top of config.backend.params (step wins on conflict).
 
 `max_retries` is `Option<u32>` on the step — when omitted in the loop TOML, the engine falls back to `Config.max_retries` (which itself defaults to 5). This allows a global default in `config.toml` with per-step overrides in the loop TOML.
 
@@ -162,7 +178,7 @@ Agent and hook paths in step definitions (e.g., `agent = "agents/example.md"`, `
 
 **Caveat — untagged deserialization**: `#[serde(untagged)]` produces poor error messages on malformed input. When deserialization fails, serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. A typo like `agnet = "..."` would produce an error about `hook` being missing. If this proves painful in practice, replace with a custom deserializer that inspects key presence directly.
 
-**Caveat — unknown fields**: Neither `AgentStep` nor `HookStep` uses `#[serde(deny_unknown_fields)]`, so extra keys (e.g., `max_retries` on a hook step) are silently ignored. This is a deliberate trade-off: rejecting unknown fields is incompatible with `#[serde(untagged)]` (serde needs to try both variants without hard-failing on extra keys). Validation catches the important semantic errors instead (e.g., check #12 for hook transition count).
+**Caveat — unknown fields**: Both `AgentStep` and `HookStep` use `#[serde(deny_unknown_fields)]` to reject typos and misplaced keys at parse time. This interacts with `#[serde(untagged)]` on the `Step` enum — if a key is misspelled (e.g., `agnet` instead of `agent`), serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. Validation catches the remaining semantic errors (e.g., check #12 for hook transition count).
 
 ---
 
@@ -176,13 +192,14 @@ struct Checkpoint {
     #[serde(rename = "loop")]
     loop_name: String,       // which loop was running
     current_step: String,    // step that just completed
-    #[serde(rename = "last_output")]
     last_signal: String,     // the signal that step produced
+    #[serde(default)]
+    last_output: String,     // raw stdout from the last completed step
     iteration: u32,          // total steps executed so far
     prompt: String,          // the user's task prompt (--prompt flag)
 }
 ```
 
-The struct fields use Rust-friendly names (`loop_name`, `last_signal`) but serialize to the TOML keys defined in the PRD (`loop`, `last_output`) via `#[serde(rename)]`.
+`last_output` stores the raw stdout from the last completed step. On resume, the next step receives this output as its "Previous Step Output" context — ensuring correct context propagation across interruptions.
 
 The `prompt` field stores the user's task prompt so that `--resume` can continue with the same task. On resume, the checkpoint's prompt is used unless `--prompt` is explicitly provided (same override pattern as `--loop`).

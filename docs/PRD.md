@@ -135,12 +135,15 @@ Provide detailed feedback on any issues found.
 
 ### Prompt Assembly
 
-When Smithers invokes an agent step, the agent receives exactly two things:
+When Smithers invokes an agent step, the engine assembles a prompt from these parts (in order):
 
-1. **Its `.md` file prompt body** (everything below the frontmatter)
-2. **The final output of the previous step** (if any)
+1. **Context preamble** — machine-generated framing identifying the agent, the step name, and the incoming signal (if any)
+2. **Agent prompt body** — everything below the frontmatter in the `.md` file (the system prompt)
+3. **Task prompt** — the user's `--prompt` text under a `## Task` header
+4. **Previous step output** — the final output of the previous step (if any), truncated to `max_output_bytes` (default 50 KB)
+5. **Output signal definitions** — auto-appended from the frontmatter so the agent knows what signals it can emit
 
-Smithers auto-appends the output signal definitions from the frontmatter to the prompt, so the agent knows what signals it can emit. This makes the frontmatter the single source of truth for outputs — no duplication between the parseable section and the instructions.
+Smithers auto-appends the output signal definitions from the frontmatter to the prompt. This makes the frontmatter the single source of truth for outputs — no duplication between the parseable section and the instructions.
 
 There is no scratchpad, memory injection, or context accumulation for v1. The filesystem is implicitly shared — agents can read and write project files as needed.
 
@@ -156,6 +159,7 @@ Loop files are TOML. They define the state machine: which steps exist, what type
 name = "<string>"             # Loop name
 entry = "<step_name>"         # First step to execute
 max_iterations = <integer>    # Global hard cap on total steps executed
+# description = "<string>"   # Optional human-readable description (not parsed by engine)
 
 [steps.<step_name>]
 agent = "<path>"              # Path to agent .md file (relative to .smithers/)
@@ -265,16 +269,17 @@ Smithers uses a `.smithers/` directory at the project root, similar to how `.git
 ### Commands
 
 ```
-smithers init                           # Scaffold .smithers/ with examples
-smithers run --loop <name> --feature <name>   # Run a loop
-smithers run --resume --feature <name>  # Resume from last checkpoint
+smithers init                                                       # Scaffold .smithers/
+smithers run --loop <name> --feature <name> --prompt "<task>"       # Run a loop
+smithers run --resume --feature <name>                              # Resume from checkpoint
 ```
 
 ### `smithers init`
 
 Creates the `.smithers/` directory with:
 - `config.toml` with sensible defaults
-- Example agent, loop, and hook files
+- Five agents (designer, design reviewer, developer, code reviewer, documenter)
+- A `simple` loop wiring them into a design-implement-review workflow
 - `.gitignore` for `features/`
 
 ### `smithers run`
@@ -282,6 +287,9 @@ Creates the `.smithers/` directory with:
 Runs a loop. Required flags:
 - `--loop <name>`: which loop definition to use (looks in `.smithers/loops/<name>.toml`)
 - `--feature <name>`: feature name, determines the working subdirectory in `.smithers/features/`
+- `--prompt <text>`: the task description — what needs to be done
+
+Both `--loop` and `--prompt` are optional when `--resume` is set (inferred from checkpoint).
 
 Optional flags:
 - `--resume`: resume from the last checkpoint instead of starting fresh
@@ -316,14 +324,18 @@ If any check fails, Smithers prints a clear error message and exits before invok
 
 ### Checkpoints
 
-After each step completes, Smithers writes a lightweight checkpoint to `.smithers/features/<feature-name>/checkpoint.toml`:
+After each step completes, Smithers writes a checkpoint to `.smithers/features/<feature-name>/checkpoint.toml`:
 
 ```toml
 loop = "tdd"
 current_step = "run-tests"
-last_output = "pass"
+last_signal = "pass"
+last_output = "<raw stdout from run-tests>"
 iteration = 7
+prompt = "Add OAuth login"
 ```
+
+The checkpoint stores the raw stdout from the last completed step (`last_output`) so the next step receives correct context on resume. It also stores the task prompt so `--resume` can continue without re-specifying `--prompt`.
 
 This allows resuming a run from where it left off with `smithers run --resume --feature <name>`.
 
@@ -337,7 +349,7 @@ Each run is independent by default. Smithers does not maintain cross-run state, 
 
 | Scenario | Behavior |
 |----------|----------|
-| Agent emits invalid output signal | Retry with "Invalid output. Valid outputs are: X, Y" injected. Up to `max_retries`, then abort. |
+| Agent emits invalid output signal | Retry with error context injected into prompt. Up to `max_retries`, then abort. |
 | Hook script exits non-zero | Follow the `fail` transition as defined in the loop TOML. |
 | Backend CLI crashes | Treat as a failed iteration. Retry up to `max_retries`, then abort. |
 | Max iterations reached | Abort the loop with a clear message indicating the global limit was hit. |
@@ -391,26 +403,24 @@ Global default in `.smithers/config.toml`:
 ```toml
 [backend]
 name = "claude"
+model = "opus"               # optional global default model
 
-[backend.claude]
-command = "claude"
-args = ["--print"]
-# output_format = "text"    # Optional: force "acp", "json", or "text" (auto-negotiate if unset)
-# streaming = false          # Optional: disable streaming (default: true)
-
-[backend.aider]
-command = "aider"
-args = ["--no-auto-commits"]
-
-[backend.goose]
-command = "goose"
-args = ["run"]
+[backend.params]
+effort = "high"              # backend-specific key-value pairs
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
+# max_output_bytes = 51200   # max bytes of previous step output in prompts (default: 50 KB, 0 = no limit)
+
+# Only needed for custom (non-built-in) backends:
+# [backend.custom.my-tool]
+# command = "./my-wrapper.sh"
+# invariant_args = ["--batch"]
 ```
 
-Per-step overrides are supported in loop TOML files via the `backend` field on each step.
+Known backends (e.g., `"claude"`) have their command and invariant args baked into code — users only configure `name`, `model`, and `params`. Custom backends are defined under `[backend.custom.<name>]`.
+
+Per-step overrides are supported in loop TOML files via the `backend` field on each step, supporting both a string form (`backend = "codex"`) and a table form with `model` and `params` overrides.
 
 ### Adding New Backends
 

@@ -3,7 +3,7 @@
 ## End-to-End
 
 ```
-$ smithers run --loop tdd --feature add-auth
+$ smithers run --loop tdd --feature add-auth --prompt "Add OAuth login"
 
 1. Parse CLI args
 2. Locate .smithers/ directory (walk up from cwd)

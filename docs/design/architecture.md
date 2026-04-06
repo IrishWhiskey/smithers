@@ -41,14 +41,21 @@ Each module is a directory (not a single `.rs` file). Within a module directory,
 src/engine/
   mod.rs              # Re-exports and private helpers
   run.rs              # Main engine loop
-  parse_signal.rs     # Signal parsing (last-match)
-  prompt.rs           # Prompt assembly
+  parse_signal.rs     # Signal parsing (format-aware: ACP, JSON, TEXT)
+  prompt.rs           # Prompt assembly (context preamble + truncation)
+  hook_signal.rs      # Hook exit-code-to-signal mapping
+  format_line.rs      # ACP stream-json formatting for display
+  tee_stdout.rs       # Stream output to terminal and buffer
   ...
 
 src/backend/
   mod.rs              # Re-exports
-  trait.rs            # Backend trait definition
+  trait.rs            # Backend trait + InvokeParams
+  factory.rs          # Backend factory (known + custom)
+  resolve.rs          # Output format resolution
+  run_command.rs      # Process spawning and output capture
   claude_code/        # Claude Code implementation
+  custom/             # Custom (user-defined) backend implementation
   ...
 
 src/error/
@@ -56,6 +63,8 @@ src/error/
   smithers.rs         # SmithersError enum
   backend.rs          # BackendError enum
   hook.rs             # HookError enum
+  signal.rs           # InvalidSignal error
+  validation.rs       # ValidationError + ValidationWarning enums
   ...
 ```
 

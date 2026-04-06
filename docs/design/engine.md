@@ -24,13 +24,11 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
             return Err(CheckpointLoopMismatch)
         step = resolve next step from checkpoint.last_signal
         iteration = checkpoint.iteration
+        last_output = Some(checkpoint.last_output)
     else:
         step = workflow.entry
         iteration = 0
-
-    // On resume, last_output is unavailable — the checkpoint stores only the
-    // signal name, not the full output. See "Known limitation" note below.
-    last_output = None
+        last_output = None
 
     while iteration < workflow.max_iterations:
         iteration += 1
@@ -43,7 +41,7 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                     result = run_agent_step(step, agents, last_output, backend_pool)
                     match result:
                         Ok(sig) =>
-                            write_checkpoint(feature, workflow, step, sig, iteration)
+                            write_checkpoint(feature, workflow, step, sig, output, iteration)
                             last_output = captured output
                             break
                         Err(InvalidSignal) if retries < max_retries =>
@@ -59,7 +57,7 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                 result = run_hook_step(step, last_output)
                 match result:
                     Ok(sig) =>
-                        write_checkpoint(feature, workflow, step, sig, iteration)
+                        write_checkpoint(feature, workflow, step, sig, output, iteration)
                         last_output = captured output
                     Err(HookError::ProcessKilled) =>
                         return Err(abort — hook killed by signal)
@@ -75,8 +73,6 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
     return Err(MaxIterationsExceeded)
 ```
 
-**Known limitation — `last_output` on resume**: The checkpoint stores the signal name but not the full captured output. After resume, the first step runs with `last_output = None`, meaning it will not receive the previous step's output in its prompt (agent) or stdin (hook). This is acceptable because agents operate on the filesystem and can observe prior work directly. Agents should not assume `last_output` is always present.
-
 The retry loop is agent-only. Hooks are deterministic and have no retry mechanism. A hook that exits non-zero follows its `fail` transition (via `signal_from_exit_status`). A hook killed by an OS signal or with insufficient transitions aborts the loop. The `Err` path for hooks covers only these fatal cases — a non-zero exit that maps to a valid transition is `Ok(signal)`, not an error.
 
 **PRD deviation — hook retries**: The PRD's failure handling section states "When a step fails ... Smithers retries the step" which implies hooks are retried. This design does not retry hooks because they are deterministic — re-running the same script with the same input produces the same result. Retrying would waste time without changing the outcome. Only agent steps (which involve non-deterministic LLM output) benefit from retries.
@@ -85,15 +81,16 @@ The retry loop is agent-only. Hooks are deterministic and have no retry mechanis
 
 ## Agent Step Execution
 
-1. **Assemble the prompt**:
-   - Start with the agent's `prompt_body` (system prompt — defines agent role and behavior)
+1. **Context preamble**: The engine prepends a machine-generated preamble identifying the agent and its activation context (agent name, step name, incoming signal). See [Prompt Assembly](prompt-assembly.md)
+2. **Assemble the prompt**:
+   - Start with the context preamble followed by the agent's `prompt_body` (system prompt)
    - Append the user's task prompt under a `## Task` header (the `--prompt` flag value)
-   - If `last_output` is `Some(text)` **and** `text` is non-empty, append it under a `## Previous Step Output` header. If `last_output` is `None` or empty, omit this section entirely (don't append an empty header)
+   - If `last_output` is `Some(text)` **and** `text` is non-empty, append it under a `## Previous Step Output` header, truncated to `max_output_bytes`. If `last_output` is `None` or empty, omit this section entirely
    - Append the output signal definitions from frontmatter (auto-generated section)
    - If this is a retry, append the retry context (what went wrong)
-2. **Invoke the backend** via the `Backend` trait
-3. **Parse the signal** from the captured output (see [Signal Parsing](signal-parsing.md))
-4. Return the signal and captured output
+3. **Invoke the backend** via the `Backend` trait
+4. **Parse the signal** from the captured output (see [Signal Parsing](signal-parsing.md))
+5. Return the signal and captured output
 
 ### Auto-appended Signal Section
 
@@ -109,6 +106,10 @@ You MUST end your response with exactly one of the following signals on its own 
 ```
 
 This is generated from `Agent.outputs` and is the only way signals are communicated to the agent. Prompt authors never duplicate this information.
+
+### Output Truncation
+
+The previous step's output is truncated to `config.max_output_bytes` (default 50 KB) to prevent prompt-too-long errors. Truncation is UTF-8 safe (cuts at the nearest character boundary) and appends a `[... output truncated ...]` marker. Set `max_output_bytes = 0` to disable truncation.
 
 ---
 
@@ -132,6 +133,8 @@ Hooks do not have a retry mechanism — they are deterministic (see PRD deviatio
 ## `last_output` Propagation
 
 The output of each step (the full captured stdout) is carried forward as `last_output` and made available to the next step. For agent steps, it is injected into the prompt. For hook steps, it is piped to stdin. This creates a natural data pipeline through the state machine without requiring shared memory or files.
+
+On resume, `last_output` is restored from the checkpoint — the checkpoint stores the raw stdout from the last completed step. This ensures correct context propagation across interruptions.
 
 ---
 
