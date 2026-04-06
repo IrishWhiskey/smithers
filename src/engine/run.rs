@@ -255,7 +255,7 @@ async fn execute_agent_step(
         }
 
         match result {
-            Ok(output) => match parse_signal(&output, &valid_signals) {
+            Ok(output) => match parse_signal(&output, &valid_signals, *format) {
                 Ok(sig) => return Ok((sig, output)),
                 Err(invalid) => {
                     if retries < max_retries {
