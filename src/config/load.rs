@@ -117,6 +117,38 @@ mod tests {
     }
 
     #[test]
+    fn parse_config_default_max_output_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            r#"
+            [backend]
+            name = "claude"
+            "#,
+        );
+
+        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.max_output_bytes, 50 * 1024);
+    }
+
+    #[test]
+    fn parse_config_with_max_output_bytes_override() {
+        let dir = tempfile::tempdir().unwrap();
+        write_config(
+            dir.path(),
+            r#"
+            max_output_bytes = 2048
+
+            [backend]
+            name = "claude"
+            "#,
+        );
+
+        let config = load_config(dir.path()).unwrap();
+        assert_eq!(config.max_output_bytes, 2048);
+    }
+
+    #[test]
     fn malformed_toml_returns_config_error_parse() {
         let dir = tempfile::tempdir().unwrap();
         write_config(dir.path(), "this is not valid toml [[[");

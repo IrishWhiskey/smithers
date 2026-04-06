@@ -185,6 +185,7 @@ async fn run_loop(
                         max_retries,
                         step_name: &current_step_name,
                         prompt_ctx: &prompt_ctx,
+                        max_output_bytes: config.max_output_bytes,
                     },
                     prompt,
                     last_output.as_deref(),
@@ -262,6 +263,7 @@ struct AgentStepContext<'a> {
     max_retries: u32,
     step_name: &'a str,
     prompt_ctx: &'a PromptContext<'a>,
+    max_output_bytes: usize,
 }
 
 /// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
@@ -288,6 +290,7 @@ async fn execute_agent_step(
             last_output,
             retry_context.as_deref(),
             ctx.prompt_ctx,
+            ctx.max_output_bytes,
         );
         let result = backend
             .invoke(&prompt, *format, true, ctx.invoke_params)
@@ -435,6 +438,7 @@ mod tests {
                 custom,
             },
             max_retries,
+            max_output_bytes: 50 * 1024,
         }
     }
 

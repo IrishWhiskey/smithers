@@ -50,6 +50,7 @@ mod tests {
                 custom: HashMap::new(),
             },
             max_retries: 5,
+            max_output_bytes: 50 * 1024,
         }
     }
 
@@ -70,6 +71,7 @@ mod tests {
                 custom,
             },
             max_retries: 5,
+            max_output_bytes: 50 * 1024,
         }
     }
 
