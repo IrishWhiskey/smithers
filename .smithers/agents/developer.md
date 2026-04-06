@@ -69,6 +69,7 @@ All three must pass with zero warnings/errors. Fix any issues before proceeding.
 - Keep the message concise but descriptive.
 - Always run `git add` and `git commit` as **separate** commands.
 - Always wrap the commit message in **single quotes**.
+- Always push after committing
 
 ### 6. Signal Completion
 

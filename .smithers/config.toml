@@ -1,6 +1,6 @@
 [backend]
 name = "claude"
-model = "sonnet"
+model = "opus"
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 1
