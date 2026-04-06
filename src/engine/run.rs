@@ -230,6 +230,9 @@ async fn run_loop(
 }
 
 /// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
+///
+/// The initial attempt is not counted as a retry. After a failed attempt,
+/// up to `max_retries` additional attempts are made. Total attempts = 1 + max_retries.
 #[allow(clippy::too_many_arguments)]
 async fn execute_agent_step(
     agent: &Agent,
@@ -243,11 +246,10 @@ async fn execute_agent_step(
 ) -> Result<(String, String), SmithersError> {
     let (backend, format) = backend_instance;
     let valid_signals: Vec<&str> = agent.outputs.keys().map(|s| s.as_str()).collect();
-    let mut attempts = 0u32;
+    let mut retries = 0u32;
     let mut retry_context: Option<String> = None;
 
     loop {
-        attempts += 1;
         let prompt = assemble_prompt(agent, task_prompt, last_output, retry_context.as_deref());
         let result = backend.invoke(&prompt, *format, true, invoke_params).await;
 
@@ -259,14 +261,15 @@ async fn execute_agent_step(
             Ok(output) => match parse_signal(&output, &valid_signals, *format) {
                 Ok(sig) => return Ok((sig, output)),
                 Err(invalid) => {
-                    if attempts < max_retries {
+                    if retries < max_retries {
+                        retries += 1;
                         retry_context = Some(format!(
                             "Your previous response did not contain a valid output signal. {invalid}"
                         ));
                     } else {
                         return Err(SmithersError::MaxRetries {
                             step: step_name.to_string(),
-                            attempts,
+                            retries,
                             max_retries,
                             last_error: invalid.to_string(),
                         });
@@ -274,12 +277,15 @@ async fn execute_agent_step(
                 }
             },
             Err(e) => {
-                if attempts < max_retries {
-                    // will retry on next loop iteration
+                if retries < max_retries {
+                    retries += 1;
+                    // Backend errors get no prompt injection — the backend didn't
+                    // produce output, so there's nothing to reason about.
+                    retry_context = None;
                 } else {
                     return Err(SmithersError::MaxRetries {
                         step: step_name.to_string(),
-                        attempts,
+                        retries,
                         max_retries,
                         last_error: e.to_string(),
                     });
@@ -672,7 +678,7 @@ mod tests {
             matches!(
                 result,
                 Err(SmithersError::MaxRetries {
-                    attempts: 1,
+                    retries: 1,
                     max_retries: 1,
                     ..
                 })

@@ -28,10 +28,10 @@ pub enum SmithersError {
         source: toml::de::Error,
     },
 
-    #[error("step '{step}' exhausted max retries ({attempts}/{max_retries}): {last_error}")]
+    #[error("step '{step}' exhausted retries ({retries}/{max_retries}): {last_error}")]
     MaxRetries {
         step: String,
-        attempts: u32,
+        retries: u32,
         max_retries: u32,
         last_error: String,
     },
@@ -112,13 +112,13 @@ mod tests {
     fn max_retries_message() {
         let err = SmithersError::MaxRetries {
             step: "compile".into(),
-            attempts: 3,
+            retries: 3,
             max_retries: 3,
             last_error: "process exited with code 1".into(),
         };
         assert_eq!(
             err.to_string(),
-            "step 'compile' exhausted max retries (3/3): process exited with code 1"
+            "step 'compile' exhausted retries (3/3): process exited with code 1"
         );
     }
 

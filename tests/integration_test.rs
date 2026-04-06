@@ -223,7 +223,7 @@ FAIL = "work"
         matches!(
             result,
             Err(SmithersError::MaxRetries {
-                attempts: 1,
+                retries: 1,
                 max_retries: 1,
                 ..
             })
