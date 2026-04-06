@@ -6,7 +6,7 @@ use crate::backend::create_backend;
 use crate::checkpoint::Checkpoint;
 use crate::config::Config;
 use crate::error::{ValidationError, ValidationResult, ValidationWarning};
-use crate::workflow::{Step, Workflow};
+use crate::workflow::{Step, Workflow, LOOP_COMPLETE};
 
 /// Run all pre-run validation checks against a parsed config and workflow.
 ///
@@ -61,7 +61,7 @@ pub fn validate(
 /// Checks 3 and 13: entry step exists, no step named LOOP_COMPLETE.
 fn validate_workflow_structure(workflow: &Workflow, errors: &mut Vec<ValidationError>) {
     for step_name in workflow.steps.keys() {
-        if step_name == "LOOP_COMPLETE" {
+        if step_name == LOOP_COMPLETE {
             errors.push(ValidationError::ReservedStepName(step_name.clone()));
         }
     }
@@ -146,32 +146,30 @@ fn validate_agent_step(
             }
         }
         None => {
-            // File was not found or failed to parse. Determine which error to report.
-            let reason = if !agent_path.exists() {
-                "file not found".to_string()
-            } else {
-                match std::fs::read_to_string(&agent_path) {
-                    Ok(content) => match parse_agent(&content) {
-                        Ok(_) => unreachable!("cached None but parse succeeds"),
-                        Err(e) => e.to_string(),
-                    },
-                    Err(e) => e.to_string(),
+            // File was not found or failed to parse. Re-read to classify
+            // the error using io::ErrorKind rather than string matching.
+            match std::fs::read_to_string(&agent_path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    errors.push(ValidationError::AgentFileNotFound {
+                        path: agent_step.agent.display().to_string(),
+                        reason: e.to_string(),
+                    });
                 }
-            };
-
-            if reason.contains("No such file")
-                || reason.contains("not found")
-                || reason.contains("os error 2")
-            {
-                errors.push(ValidationError::AgentFileNotFound {
-                    path: agent_step.agent.display().to_string(),
-                    reason,
-                });
-            } else {
-                errors.push(ValidationError::AgentParseFailed {
-                    path: agent_step.agent.display().to_string(),
-                    reason,
-                });
+                Err(e) => {
+                    errors.push(ValidationError::AgentParseFailed {
+                        path: agent_step.agent.display().to_string(),
+                        reason: e.to_string(),
+                    });
+                }
+                Ok(content) => {
+                    // File is readable now — re-parse to get the error message.
+                    if let Err(e) = parse_agent(&content) {
+                        errors.push(ValidationError::AgentParseFailed {
+                            path: agent_step.agent.display().to_string(),
+                            reason: e.to_string(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -199,7 +197,7 @@ fn validate_agent_step(
     }
 
     for target in agent_step.transitions.values() {
-        if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
+        if target != LOOP_COMPLETE && !workflow.steps.contains_key(target) {
             errors.push(ValidationError::InvalidTransitionTarget {
                 step: step_name.to_string(),
                 target: target.clone(),
@@ -234,7 +232,7 @@ fn validate_hook_step(
     }
 
     for target in hook_step.transitions.values() {
-        if target != "LOOP_COMPLETE" && !workflow.steps.contains_key(target) {
+        if target != LOOP_COMPLETE && !workflow.steps.contains_key(target) {
             errors.push(ValidationError::InvalidTransitionTarget {
                 step: step_name.to_string(),
                 target: target.clone(),
@@ -289,14 +287,14 @@ fn reachable_steps(workflow: &Workflow) -> HashSet<String> {
 
     while let Some(current) = queue.pop_front() {
         if let Some(step) = workflow.steps.get(&current) {
-            let targets: Box<dyn Iterator<Item = &String>> = match step {
-                Step::Agent(a) => Box::new(a.transitions.values()),
-                Step::Hook(h) => Box::new(h.transitions.values()),
-            };
-            for target in targets {
-                if target != "LOOP_COMPLETE" && visited.insert(target.clone()) {
+            let mut enqueue = |target: &String| {
+                if target != LOOP_COMPLETE && visited.insert(target.clone()) {
                     queue.push_back(target.clone());
                 }
+            };
+            match step {
+                Step::Agent(a) => a.transitions.values().for_each(&mut enqueue),
+                Step::Hook(h) => h.transitions.values().for_each(&mut enqueue),
             }
         }
     }

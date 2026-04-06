@@ -93,7 +93,7 @@ fn find_char_boundary(s: &str, limit: usize) -> usize {
         return s.len();
     }
     let mut i = limit;
-    while !s.is_char_boundary(i) {
+    while i > 0 && !s.is_char_boundary(i) {
         i -= 1;
     }
     i

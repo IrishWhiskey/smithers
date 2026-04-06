@@ -12,7 +12,7 @@ use crate::backend::{create_backend, resolve_format, Backend, InvokeParams};
 use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
 use crate::error::SmithersError;
-use crate::workflow::{AgentStep, Step, Workflow};
+use crate::workflow::{AgentStep, Step, Workflow, LOOP_COMPLETE};
 
 use super::hook_signal::signal_from_exit_status;
 use super::parse_signal::parse_signal;
@@ -134,7 +134,7 @@ async fn run_loop(
                 .ok_or_else(|| SmithersError::CheckpointStale {
                     step: cp.current_step.clone(),
                 })?;
-                if next == "LOOP_COMPLETE" {
+                if next == LOOP_COMPLETE {
                     return Ok(());
                 }
                 // Use the checkpoint's raw step output so the resumed step
@@ -248,7 +248,7 @@ async fn run_loop(
         last_output = Some(step_output);
         incoming_signal = Some(signal.clone());
 
-        if next == "LOOP_COMPLETE" {
+        if next == LOOP_COMPLETE {
             eprintln!("  Signal: {signal} -> LOOP_COMPLETE");
             return Ok(());
         }
