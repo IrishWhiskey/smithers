@@ -62,7 +62,7 @@ cargo clippy && cargo fmt --check && cargo test
 
 All three must pass with zero warnings/errors. Fix any issues before proceeding.
 
-### 5. Commit
+### 5. Commit & Push
 
 - Use Conventional Commits format: `type(scope): description`
 - Types: `feat`, `fix`, `docs`, `style`, `refactor`, `test`, `chore`
