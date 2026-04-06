@@ -153,6 +153,12 @@ async fn run_loop(
             }
         })?;
 
+        let step_type = match step {
+            Step::Agent(_) => "agent",
+            Step::Hook(_) => "hook",
+        };
+        eprintln!("\n── Step {iteration}: {current_step_name} ({step_type}) ──");
+
         let (signal, next, step_output) = match step {
             Step::Agent(agent_step) => {
                 let agent = &agents[&agent_step.agent];
@@ -205,7 +211,7 @@ async fn run_loop(
             &Checkpoint {
                 loop_name: workflow.name.clone(),
                 current_step: current_step_name.clone(),
-                last_output: signal,
+                last_output: signal.clone(),
                 iteration,
                 prompt: prompt.to_string(),
             },
@@ -213,9 +219,11 @@ async fn run_loop(
         last_output = Some(step_output);
 
         if next == "LOOP_COMPLETE" {
+            eprintln!("  Signal: {signal} -> LOOP_COMPLETE");
             return Ok(());
         }
 
+        eprintln!("  Signal: {signal} -> {next}");
         current_step_name = next;
 
         // Check SIGINT between steps.
