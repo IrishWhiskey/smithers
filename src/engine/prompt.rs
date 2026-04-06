@@ -3,8 +3,8 @@ use crate::agent::Agent;
 /// Assembles the full prompt sent to a backend for an agent step.
 ///
 /// The prompt is built in this order:
-/// 1. Agent prompt body (system prompt — defines agent role and behavior)
-/// 2. Context section (agent name, step name, incoming signal — machine-generated framing)
+/// 1. Context preamble (agent name, step name, incoming signal — machine-generated framing)
+/// 2. Agent prompt body (system prompt — defines agent role and behavior)
 /// 3. Task prompt (the user's --prompt — defines what needs to be done)
 /// 4. Previous step output (if present and non-empty)
 /// 5. Output signal definitions (always)
@@ -16,20 +16,23 @@ pub fn assemble_prompt(
     retry_context: Option<&str>,
     context: &PromptContext<'_>,
 ) -> String {
-    let mut prompt = agent.prompt_body.clone();
-
-    // Context — machine-generated framing so the agent knows why it was activated.
-    prompt.push_str("\n\n## Context\n\n");
-    prompt.push_str(&format!(
+    // Context preamble — machine-generated framing so the agent knows who it
+    // is and why it was activated. Placed first so the agent reads its purpose
+    // before its own instructions.
+    let mut prompt = format!(
         "You are the **{}** agent, activated on step **{}**.",
         agent.name, context.step_name,
-    ));
+    );
     if let Some(signal) = context.incoming_signal {
         prompt.push_str(&format!(
             "\nThe previous step emitted signal **{}** to activate you.",
             signal,
         ));
     }
+
+    // Agent prompt body — the agent's own instructions.
+    prompt.push_str("\n\n");
+    prompt.push_str(&agent.prompt_body);
 
     // Task prompt — the user's actual request.
     prompt.push_str("\n\n## Task\n\n");
@@ -111,8 +114,9 @@ mod tests {
         let ctx = default_context();
         let result = assemble_prompt(&agent, "Fix the login bug", None, None, &ctx);
 
-        assert!(result.starts_with("You are a code reviewer."));
-        assert!(result.contains("## Context"));
+        assert!(result
+            .starts_with("You are the **test-agent** agent, activated on step **test-step**."));
+        assert!(result.contains("You are a code reviewer."));
         assert!(result.contains("## Task"));
         assert!(result.contains("Fix the login bug"));
         assert!(!result.contains("## Previous Step Output"));
@@ -197,22 +201,22 @@ mod tests {
             &ctx,
         );
 
+        let preamble_pos = result.find("You are the **test-agent** agent").unwrap();
         let body_pos = result.find("You are a code reviewer.").unwrap();
-        let context_pos = result.find("## Context").unwrap();
         let task_pos = result.find("## Task").unwrap();
         let prev_pos = result.find("## Previous Step Output").unwrap();
         let signals_pos = result.find("## Output Signals").unwrap();
         let retry_pos = result.find("## Retry Required").unwrap();
 
-        assert!(body_pos < context_pos);
-        assert!(context_pos < task_pos);
+        assert!(preamble_pos < body_pos);
+        assert!(body_pos < task_pos);
         assert!(task_pos < prev_pos);
         assert!(prev_pos < signals_pos);
         assert!(signals_pos < retry_pos);
     }
 
     #[test]
-    fn context_without_incoming_signal() {
+    fn preamble_without_incoming_signal() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
         let ctx = PromptContext {
             step_name: "reviewer",
@@ -221,13 +225,13 @@ mod tests {
         let result = assemble_prompt(&agent, "Review the code", None, None, &ctx);
 
         assert!(
-            result.contains("You are the **test-agent** agent, activated on step **reviewer**.")
+            result.starts_with("You are the **test-agent** agent, activated on step **reviewer**.")
         );
         assert!(!result.contains("The previous step emitted signal"));
     }
 
     #[test]
-    fn context_with_incoming_signal() {
+    fn preamble_with_incoming_signal() {
         let agent = make_agent(vec![("DONE", "Task complete")]);
         let ctx = PromptContext {
             step_name: "developer",
@@ -235,9 +239,8 @@ mod tests {
         };
         let result = assemble_prompt(&agent, "Fix the issues", None, None, &ctx);
 
-        assert!(
-            result.contains("You are the **test-agent** agent, activated on step **developer**.")
-        );
+        assert!(result
+            .starts_with("You are the **test-agent** agent, activated on step **developer**."));
         assert!(
             result.contains("The previous step emitted signal **NEEDS_FIXES** to activate you.")
         );
