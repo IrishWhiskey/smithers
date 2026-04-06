@@ -62,6 +62,9 @@ pub enum SmithersError {
     #[error("checkpoint error: {0}")]
     Checkpoint(String),
 
+    #[error("no transition defined for signal '{signal}' in step '{step}'")]
+    NoTransitionForSignal { step: String, signal: String },
+
     #[error("interrupted by user (Ctrl-C)")]
     Interrupted,
 
@@ -170,6 +173,18 @@ mod tests {
         assert_eq!(
             err.to_string(),
             "hook error: hook exited non-zero but has fewer than 2 transitions — cannot determine fail signal"
+        );
+    }
+
+    #[test]
+    fn no_transition_for_signal_message() {
+        let err = SmithersError::NoTransitionForSignal {
+            step: "build".into(),
+            signal: "UNKNOWN".into(),
+        };
+        assert_eq!(
+            err.to_string(),
+            "no transition defined for signal 'UNKNOWN' in step 'build'"
         );
     }
 }

@@ -38,7 +38,7 @@ pub async fn run(
     let shutdown_clone = shutdown.clone();
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
-        shutdown_clone.store(true, Ordering::SeqCst);
+        shutdown_clone.store(true, Ordering::Release);
     });
     run_loop(
         workflow,
@@ -119,7 +119,7 @@ async fn run_loop(
     std::fs::create_dir_all(&feature_dir)?;
 
     // Resolve starting step and iteration.
-    let (mut current_step_name, mut iteration) = match checkpoint {
+    let (mut current_step_name, mut iteration, initial_last_output) = match checkpoint {
         Some(cp) => {
             let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
                 SmithersError::CheckpointStale {
@@ -136,12 +136,15 @@ async fn run_loop(
             if next == "LOOP_COMPLETE" {
                 return Ok(());
             }
-            (next.clone(), cp.iteration)
+            // Use the checkpoint signal as initial last_output so the resumed
+            // step receives context about what happened before the checkpoint.
+            // The full raw output is not persisted, so this is best-effort.
+            (next.clone(), cp.iteration, Some(cp.last_output.clone()))
         }
-        None => (workflow.entry.clone(), 0),
+        None => (workflow.entry.clone(), 0, None),
     };
 
-    let mut last_output: Option<String> = None;
+    let mut last_output: Option<String> = initial_last_output;
 
     // Main loop.
     while iteration < workflow.max_iterations {
@@ -167,11 +170,13 @@ async fn run_loop(
                 let invoke_params = resolve_invoke_params(agent_step, config);
 
                 let (sig, output) = execute_agent_step(
-                    agent,
-                    &backends[backend_name],
-                    &invoke_params,
-                    max_retries,
-                    &current_step_name,
+                    &AgentStepContext {
+                        agent,
+                        backend_instance: &backends[backend_name],
+                        invoke_params: &invoke_params,
+                        max_retries,
+                        step_name: &current_step_name,
+                    },
                     prompt,
                     last_output.as_deref(),
                     &shutdown,
@@ -179,9 +184,10 @@ async fn run_loop(
                 .await?;
 
                 let next = agent_step.transitions.get(&sig).cloned().ok_or_else(|| {
-                    SmithersError::Checkpoint(format!(
-                        "no transition for signal '{sig}' in step '{current_step_name}'"
-                    ))
+                    SmithersError::NoTransitionForSignal {
+                        step: current_step_name.clone(),
+                        signal: sig.clone(),
+                    }
                 })?;
                 (sig, next, output)
             }
@@ -198,9 +204,10 @@ async fn run_loop(
                 .await?;
 
                 let next = hook_step.transitions.get(&sig).cloned().ok_or_else(|| {
-                    SmithersError::Checkpoint(format!(
-                        "no transition for signal '{sig}' in step '{current_step_name}'"
-                    ))
+                    SmithersError::NoTransitionForSignal {
+                        step: current_step_name.clone(),
+                        signal: sig.clone(),
+                    }
                 })?;
                 (sig, next, output)
             }
@@ -227,7 +234,7 @@ async fn run_loop(
         current_step_name = next;
 
         // Check SIGINT between steps.
-        if shutdown.load(Ordering::SeqCst) {
+        if shutdown.load(Ordering::Acquire) {
             return Err(SmithersError::Interrupted);
         }
     }
@@ -237,31 +244,44 @@ async fn run_loop(
     })
 }
 
+/// Grouped parameters for [`execute_agent_step`], avoiding an 8-argument function.
+struct AgentStepContext<'a> {
+    agent: &'a Agent,
+    backend_instance: &'a (Box<dyn Backend>, OutputFormat),
+    invoke_params: &'a InvokeParams,
+    max_retries: u32,
+    step_name: &'a str,
+}
+
 /// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
 ///
 /// The initial attempt is not counted as a retry. After a failed attempt,
 /// up to `max_retries` additional attempts are made. Total attempts = 1 + max_retries.
-#[allow(clippy::too_many_arguments)]
 async fn execute_agent_step(
-    agent: &Agent,
-    backend_instance: &(Box<dyn Backend>, OutputFormat),
-    invoke_params: &InvokeParams,
-    max_retries: u32,
-    step_name: &str,
+    ctx: &AgentStepContext<'_>,
     task_prompt: &str,
     last_output: Option<&str>,
     shutdown: &AtomicBool,
 ) -> Result<(String, String), SmithersError> {
-    let (backend, format) = backend_instance;
-    let valid_signals: Vec<&str> = agent.outputs.keys().map(|s| s.as_str()).collect();
+    let (backend, format) = ctx.backend_instance;
+    let valid_signals: Vec<&str> = ctx.agent.outputs.keys().map(|s| s.as_str()).collect();
+    let max_retries = ctx.max_retries;
+    let step_name = ctx.step_name;
     let mut retries = 0u32;
     let mut retry_context: Option<String> = None;
 
     loop {
-        let prompt = assemble_prompt(agent, task_prompt, last_output, retry_context.as_deref());
-        let result = backend.invoke(&prompt, *format, true, invoke_params).await;
+        let prompt = assemble_prompt(
+            ctx.agent,
+            task_prompt,
+            last_output,
+            retry_context.as_deref(),
+        );
+        let result = backend
+            .invoke(&prompt, *format, true, ctx.invoke_params)
+            .await;
 
-        if shutdown.load(Ordering::SeqCst) {
+        if shutdown.load(Ordering::Acquire) {
             return Err(SmithersError::Interrupted);
         }
 
@@ -290,6 +310,9 @@ async fn execute_agent_step(
                     // Backend errors get no prompt injection — the backend didn't
                     // produce output, so there's nothing to reason about.
                     retry_context = None;
+                    eprintln!(
+                        "  warning: backend error on attempt {retries}/{max_retries}, retrying: {e}"
+                    );
                 } else {
                     return Err(SmithersError::MaxRetries {
                         step: step_name.to_string(),
@@ -304,6 +327,9 @@ async fn execute_agent_step(
 }
 
 /// Executes a hook step. Returns `(signal, stdout_output)`.
+///
+/// Stdin and stdout are handled concurrently to avoid pipe deadlocks when
+/// `last_output` exceeds the OS pipe buffer size (~64 KB on Linux).
 async fn execute_hook_step(
     hook_path: &Path,
     last_output: Option<&str>,
@@ -318,17 +344,25 @@ async fn execute_hook_step(
     let mut child = cmd.spawn()?;
 
     let mut stdin = child.stdin.take().expect("stdin was piped");
-    if let Some(input) = last_output {
-        stdin.write_all(input.as_bytes()).await?;
-    }
-    drop(stdin);
-
     let stdout = child.stdout.take().expect("stdout was piped");
-    let stdout_buf = tee_stdout(stdout, None).await?;
+
+    // Write stdin and read stdout concurrently to avoid deadlock when both
+    // pipes fill their OS buffers simultaneously.
+    let input = last_output.map(|s| s.to_string());
+    let write_fut = async {
+        if let Some(input) = input {
+            stdin.write_all(input.as_bytes()).await?;
+        }
+        drop(stdin);
+        Ok::<_, std::io::Error>(())
+    };
+    let (write_result, stdout_buf) = tokio::join!(write_fut, tee_stdout(stdout, None));
+    write_result?;
+    let stdout_buf = stdout_buf?;
 
     let status = child.wait().await?;
 
-    if shutdown.load(Ordering::SeqCst) {
+    if shutdown.load(Ordering::Acquire) {
         return Err(SmithersError::Interrupted);
     }
 

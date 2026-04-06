@@ -1,12 +1,9 @@
 use async_trait::async_trait;
-use std::process::Stdio;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 
 use crate::backend::r#trait::InvokeParams;
+use crate::backend::run_command::run_command;
 use crate::backend::Backend;
 use crate::config::OutputFormat;
-use crate::engine::tee_stdout::tee_stdout;
 use crate::error::BackendError;
 
 /// The Claude Code CLI command name.
@@ -62,8 +59,10 @@ impl ClaudeCodeBackend {
             args.push(model.clone());
         }
 
-        // Backend-specific params (e.g. effort).
-        for (key, value) in &params.params {
+        // Backend-specific params (e.g. effort). Sort for deterministic ordering.
+        let mut sorted_params: Vec<_> = params.params.iter().collect();
+        sorted_params.sort_by_key(|(k, _)| *k);
+        for (key, value) in sorted_params {
             args.push(format!("--{key}"));
             args.push(value.clone());
         }
@@ -90,39 +89,8 @@ impl Backend for ClaudeCodeBackend {
         params: &InvokeParams,
     ) -> Result<String, BackendError> {
         let args = self.build_args(format, params);
-
-        let mut child = Command::new(CLAUDE_COMMAND)
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?;
-
-        let mut stdin = child.stdin.take().expect("stdin was piped");
-        stdin.write_all(prompt.as_bytes()).await?;
-        drop(stdin);
-
-        let stdout = child.stdout.take().expect("stdout was piped");
-
-        let buffer = if streaming {
-            tee_stdout(stdout, Some(format)).await?
-        } else {
-            let mut reader = BufReader::new(stdout);
-            let mut buf = String::new();
-            reader.read_to_string(&mut buf).await?;
-            let mut stdout_writer = tokio::io::stdout();
-            stdout_writer.write_all(buf.as_bytes()).await?;
-            stdout_writer.flush().await?;
-            buf
-        };
-
-        let status = child.wait().await?;
-
-        match status.code() {
-            None => Err(BackendError::ProcessKilled),
-            Some(0) => Ok(buffer),
-            Some(code) => Err(BackendError::ProcessFailed { code }),
-        }
+        let acp_format = if streaming { Some(format) } else { None };
+        run_command(CLAUDE_COMMAND, &args, prompt, acp_format, streaming).await
     }
 }
 

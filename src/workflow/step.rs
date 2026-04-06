@@ -12,11 +12,15 @@ pub enum Step {
 }
 
 #[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct AgentStep {
     pub agent: PathBuf,
     #[serde(default)]
     pub backend: Option<BackendStepConfig>,
     pub max_retries: Option<u32>,
+    /// Agent transitions are keyed by signal name, so order does not matter.
+    /// Using HashMap is intentional — unlike HookStep which uses IndexMap for
+    /// positional exit-code-to-signal mapping.
     pub transitions: HashMap<String, String>,
 }
 
@@ -79,7 +83,10 @@ impl BackendStepConfig {
 }
 
 #[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
 pub struct HookStep {
     pub hook: PathBuf,
+    /// Hook transitions use IndexMap because the mapping is positional:
+    /// exit code 0 → first key, non-zero → second key. Insertion order matters.
     pub transitions: IndexMap<String, String>,
 }

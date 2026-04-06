@@ -1,5 +1,5 @@
-use std::collections::{HashSet, VecDeque};
-use std::path::Path;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 
 use crate::agent::parse_agent;
 use crate::backend::create_backend;
@@ -27,6 +27,9 @@ pub fn validate(
     validate_workflow_structure(workflow, &mut errors);
     validate_default_backend(config, &mut errors);
 
+    // Cache parsed agents to avoid redundant file I/O.
+    let mut agent_cache: HashMap<PathBuf, Option<crate::agent::Agent>> = HashMap::new();
+
     for (step_name, step) in &workflow.steps {
         match step {
             Step::Agent(agent_step) => {
@@ -37,6 +40,7 @@ pub fn validate(
                     workflow,
                     smithers_dir,
                     &mut errors,
+                    &mut agent_cache,
                 );
             }
             Step::Hook(hook_step) => {
@@ -106,40 +110,69 @@ fn validate_agent_step(
     workflow: &Workflow,
     smithers_dir: &Path,
     errors: &mut Vec<ValidationError>,
+    agent_cache: &mut HashMap<PathBuf, Option<crate::agent::Agent>>,
 ) {
     let agent_path = smithers_dir.join(&agent_step.agent);
 
-    match std::fs::read_to_string(&agent_path) {
-        Ok(content) => match parse_agent(&content) {
-            Ok(agent) => {
-                for key in agent_step.transitions.keys() {
-                    if !agent.outputs.contains_key(key) {
-                        errors.push(ValidationError::TransitionKeyNotInOutputs {
-                            step: step_name.to_string(),
-                            key: key.clone(),
-                        });
-                    }
-                }
-                for output in agent.outputs.keys() {
-                    if !agent_step.transitions.contains_key(output) {
-                        errors.push(ValidationError::OutputWithoutTransition {
-                            step: step_name.to_string(),
-                            output: output.clone(),
-                        });
-                    }
+    // Use cached parse result if available, otherwise read and parse.
+    let cache_key = agent_step.agent.clone();
+    let needs_load = !agent_cache.contains_key(&cache_key);
+    if needs_load {
+        let result = match std::fs::read_to_string(&agent_path) {
+            Ok(content) => parse_agent(&content).ok(),
+            Err(_) => None,
+        };
+        agent_cache.insert(cache_key.clone(), result);
+    }
+
+    let cached = agent_cache.get(&cache_key).unwrap();
+    match cached {
+        Some(agent) => {
+            for key in agent_step.transitions.keys() {
+                if !agent.outputs.contains_key(key) {
+                    errors.push(ValidationError::TransitionKeyNotInOutputs {
+                        step: step_name.to_string(),
+                        key: key.clone(),
+                    });
                 }
             }
-            Err(e) => {
+            for output in agent.outputs.keys() {
+                if !agent_step.transitions.contains_key(output) {
+                    errors.push(ValidationError::OutputWithoutTransition {
+                        step: step_name.to_string(),
+                        output: output.clone(),
+                    });
+                }
+            }
+        }
+        None => {
+            // File was not found or failed to parse. Determine which error to report.
+            let reason = if !agent_path.exists() {
+                "file not found".to_string()
+            } else {
+                match std::fs::read_to_string(&agent_path) {
+                    Ok(content) => match parse_agent(&content) {
+                        Ok(_) => unreachable!("cached None but parse succeeds"),
+                        Err(e) => e.to_string(),
+                    },
+                    Err(e) => e.to_string(),
+                }
+            };
+
+            if reason.contains("No such file")
+                || reason.contains("not found")
+                || reason.contains("os error 2")
+            {
+                errors.push(ValidationError::AgentFileNotFound {
+                    path: agent_step.agent.display().to_string(),
+                    reason,
+                });
+            } else {
                 errors.push(ValidationError::AgentParseFailed {
                     path: agent_step.agent.display().to_string(),
-                    reason: e.to_string(),
+                    reason,
                 });
             }
-        },
-        Err(_) => {
-            errors.push(ValidationError::AgentFileNotFound(
-                agent_step.agent.display().to_string(),
-            ));
         }
     }
 
@@ -437,7 +470,7 @@ mod tests {
         let result = validate(&valid_config(), &wf, dir.path(), None);
         assert!(result.errors.iter().any(|e| matches!(
             e,
-            ValidationError::AgentFileNotFound(path) if path == "missing_agent.md"
+            ValidationError::AgentFileNotFound { path, .. } if path == "missing_agent.md"
         )));
     }
 
@@ -1049,7 +1082,7 @@ mod tests {
         )));
         assert!(result.errors.iter().any(|e| matches!(
             e,
-            ValidationError::AgentFileNotFound(path) if path == "missing.md"
+            ValidationError::AgentFileNotFound { path, .. } if path == "missing.md"
         )));
     }
 }

@@ -617,7 +617,7 @@ PASS = "LOOP_COMPLETE"
     assert!(vr.has_errors());
     assert!(vr.errors.iter().any(|e| matches!(
         e,
-        ValidationError::AgentFileNotFound(path) if path.contains("nonexistent")
+        ValidationError::AgentFileNotFound { path, .. } if path.contains("nonexistent")
     )));
 }
 

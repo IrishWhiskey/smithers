@@ -21,18 +21,28 @@ pub fn parse_agent(content: &str) -> Result<Agent, AgentParseError> {
     let end = after_first
         .find("\n---\n")
         .or_else(|| after_first.find("\n---\r\n"))
+        .or_else(|| {
+            after_first
+                .strip_suffix("\n---")
+                .map(|_| after_first.len() - 4)
+        })
         .ok_or(AgentParseError::MissingFrontmatter)?;
 
     let yaml = &after_first[..end];
     let frontmatter: AgentFrontmatter = serde_yaml::from_str(yaml)?;
 
-    // Body starts after the closing "---\n"
-    let delim_len = if after_first[end..].starts_with("\n---\r\n") {
-        6
+    // Body starts after the closing "---" delimiter.
+    let delim_and_newline = if after_first[end..].starts_with("\n---\r\n") {
+        "\n---\r\n"
+    } else if after_first[end..].starts_with("\n---\n") {
+        "\n---\n"
     } else {
-        5
+        // "\n---" at end of string — consume the delimiter, body is empty
+        "\n---"
     };
-    let body = after_first[end + delim_len..].trim().to_string();
+    let body = after_first[end + delim_and_newline.len()..]
+        .trim()
+        .to_string();
 
     if frontmatter.outputs.is_empty() {
         return Err(AgentParseError::NoOutputs);
@@ -214,5 +224,14 @@ End of body.
         // "----" in the body must not be confused with a frontmatter delimiter
         assert!(agent.prompt_body.contains("----"));
         assert!(agent.prompt_body.contains("End of body."));
+    }
+
+    #[test]
+    fn closing_delimiter_at_eof_without_trailing_newline() {
+        // File ends with exactly "\n---" (no trailing newline) — should still parse.
+        let content = "---\nname: coder\ndescription: Writes code\noutputs:\n  done: Done\n---";
+        let agent = parse_agent(content).unwrap();
+        assert_eq!(agent.name, "coder");
+        assert_eq!(agent.prompt_body, "");
     }
 }

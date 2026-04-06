@@ -38,8 +38,8 @@ pub enum ValidationError {
     EntryStepNotFound(String),
 
     // Check 4
-    #[error("agent file not found: {0}")]
-    AgentFileNotFound(String),
+    #[error("agent file not found or unreadable: {path}: {reason}")]
+    AgentFileNotFound { path: String, reason: String },
 
     #[error("agent file failed to parse: {path}: {reason}")]
     AgentParseFailed { path: String, reason: String },
@@ -109,14 +109,17 @@ mod tests {
         let result = ValidationResult {
             errors: vec![
                 ValidationError::EntryStepNotFound("start".into()),
-                ValidationError::AgentFileNotFound("agent.md".into()),
+                ValidationError::AgentFileNotFound {
+                    path: "agent.md".into(),
+                    reason: "No such file or directory (os error 2)".into(),
+                },
             ],
             warnings: vec![],
         };
         let output = result.to_string();
         assert_eq!(
             output,
-            "entry step 'start' not found in loop\nagent file not found: agent.md"
+            "entry step 'start' not found in loop\nagent file not found or unreadable: agent.md: No such file or directory (os error 2)"
         );
     }
 

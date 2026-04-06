@@ -155,7 +155,9 @@ async fn execute_run(
         Ok(()) => 0,
         Err(e) => {
             let code = match &e {
-                SmithersError::MaxRetries { .. } | SmithersError::MaxIterations { .. } => 2,
+                SmithersError::MaxRetries { .. }
+                | SmithersError::MaxIterations { .. }
+                | SmithersError::NoTransitionForSignal { .. } => 2,
                 _ => 3,
             };
             eprintln!("error: {e}");
