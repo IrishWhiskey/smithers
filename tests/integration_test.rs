@@ -222,7 +222,11 @@ FAIL = "work"
     assert!(
         matches!(
             result,
-            Err(SmithersError::MaxRetries { max_retries: 1, .. })
+            Err(SmithersError::MaxRetries {
+                attempts: 1,
+                max_retries: 1,
+                ..
+            })
         ),
         "expected MaxRetries, got: {result:?}"
     );
