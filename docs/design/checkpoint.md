@@ -39,7 +39,7 @@ If the checkpoint indicates the last step produced a signal that maps to `LOOP_C
 
 These checks catch the case where the loop TOML was edited between runs — a checkpoint referencing a deleted step produces a clear error instead of a panic.
 
-**`last_output` field**: The checkpoint stores the raw stdout from the last completed step. On resume, the next step receives this output as its "Previous Step Output" context — ensuring correct context propagation across interruptions. This makes resume seamless: the resumed step sees exactly the same input it would have received in an uninterrupted run.
+Inter-step context is handled via file-based handoff (`handoff.md` in the feature directory), not via the checkpoint. The checkpoint only stores the signal and iteration state needed to determine which step to resume from.
 
 **`prompt` field**: The checkpoint stores the task prompt so that `--resume` can continue with the same task without requiring the user to re-specify `--prompt`. If `--prompt` is provided alongside `--resume`, the flag value takes precedence (same pattern as `--loop`).
 

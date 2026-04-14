@@ -24,11 +24,9 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
             return Err(CheckpointLoopMismatch)
         step = resolve next step from checkpoint.last_signal
         iteration = checkpoint.iteration
-        last_output = Some(checkpoint.last_output)
     else:
         step = workflow.entry
         iteration = 0
-        last_output = None
 
     while iteration < workflow.max_iterations:
         iteration += 1
@@ -38,11 +36,10 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                 retries = 0
                 max_retries = step.max_retries.unwrap_or(config.max_retries)
                 loop:  // retry loop
-                    result = run_agent_step(step, agents, last_output, backend_pool)
+                    result = run_agent_step(step, agents, backend_pool)
                     match result:
                         Ok(sig) =>
-                            write_checkpoint(feature, workflow, step, sig, output, iteration)
-                            last_output = captured output
+                            write_checkpoint(feature, workflow, step, sig, iteration)
                             break
                         Err(InvalidSignal) if retries < max_retries =>
                             retries += 1
@@ -54,11 +51,10 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                             return Err(abort with context)
 
             Hook =>
-                result = run_hook_step(step, last_output)
+                result = run_hook_step(step)
                 match result:
                     Ok(sig) =>
-                        write_checkpoint(feature, workflow, step, sig, output, iteration)
-                        last_output = captured output
+                        write_checkpoint(feature, workflow, step, sig, iteration)
                     Err(HookError::ProcessKilled) =>
                         return Err(abort — hook killed by signal)
                     Err(HookError::InsufficientTransitions) =>
@@ -85,12 +81,12 @@ The retry loop is agent-only. Hooks are deterministic and have no retry mechanis
 2. **Assemble the prompt**:
    - Start with the context preamble followed by the agent's `prompt_body` (system prompt)
    - Append the user's task prompt under a `## Task` header (the `--prompt` flag value)
-   - If `last_output` is `Some(text)` **and** `text` is non-empty, append it under a `## Previous Step Output` header, truncated to `max_output_bytes`. If `last_output` is `None` or empty, omit this section entirely
+   - Append the `## Handoff` section with the feature directory path and instructions to read/write `handoff.md`
    - Append the output signal definitions from frontmatter (auto-generated section)
    - If this is a retry, append the retry context (what went wrong)
 3. **Invoke the backend** via the `Backend` trait
 4. **Parse the signal** from the captured output (see [Signal Parsing](signal-parsing.md))
-5. Return the signal and captured output
+5. Return the signal
 
 ### Auto-appended Signal Section
 
@@ -107,16 +103,21 @@ You MUST end your response with exactly one of the following signals on its own 
 
 This is generated from `Agent.outputs` and is the only way signals are communicated to the agent. Prompt authors never duplicate this information.
 
-### Output Truncation
+### File-Based Handoff
 
-The previous step's output is truncated to `config.max_output_bytes` (default 50 KB) to prevent prompt-too-long errors. Truncation is UTF-8 safe (cuts at the nearest character boundary) and appends a `[... output truncated ...]` marker. Set `max_output_bytes = 0` to disable truncation.
+Inter-step context is file-based. The engine injects a `## Handoff` section into every agent prompt telling the agent to:
+
+- Read `handoff.md` in the feature directory for context from the prior step (if it exists)
+- Write a 3-5 sentence summary to `handoff.md` before emitting their signal
+
+Raw stdout is never forwarded between steps. This keeps each agent's context window clean and avoids polluting it with verbose tool output, JSON streaming metadata, or full test logs.
 
 ---
 
 ## Hook Step Execution
 
 1. Spawn the hook script as a child process via `tokio::process::Command`
-2. If `last_output` is `Some(text)` and non-empty, pipe it to the hook's **stdin**. Otherwise, stdin is connected to `/dev/null`
+2. Stdin is connected to `/dev/null` — hooks do not receive inter-step output on stdin
 3. Tee stdout to the terminal and to a buffer (same approach as backend output streaming). Stderr is **inherited** (passed through to terminal, not captured) — identical to backend stderr handling
 4. Wait for exit
 5. Map exit status to signal via `signal_from_exit_status` (see [Hook Exit Codes](hook-exit-codes.md)):
@@ -124,17 +125,9 @@ The previous step's output is truncated to `config.max_output_bytes` (default 50
    - Exit 0 -> `Ok(first key)` in `transitions` (by insertion order)
    - Non-zero -> `Ok(second key)` in `transitions`
    - Non-zero with < 2 transitions -> return `Err(HookError::InsufficientTransitions)`
-6. Return the signal and captured stdout
+6. Return the signal
 
 Hooks do not have a retry mechanism — they are deterministic (see PRD deviation note above).
-
----
-
-## `last_output` Propagation
-
-The output of each step (the full captured stdout) is carried forward as `last_output` and made available to the next step. For agent steps, it is injected into the prompt. For hook steps, it is piped to stdin. This creates a natural data pipeline through the state machine without requiring shared memory or files.
-
-On resume, `last_output` is restored from the checkpoint — the checkpoint stores the raw stdout from the last completed step. This ensures correct context propagation across interruptions.
 
 ---
 

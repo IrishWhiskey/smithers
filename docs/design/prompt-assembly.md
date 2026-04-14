@@ -20,10 +20,12 @@ This section shows the complete prompt that an agent backend receives, assembled
 │                                                 │
 │  <user's --prompt text>                         │
 ├─────────────────────────────────────────────────┤
-│  ## Previous Step Output               (if any) │
+│  ## Handoff                                     │
 │                                                 │
-│  <raw stdout from the previous step>            │
-│  (truncated to max_output_bytes if too large)   │
+│  Your feature directory is `<path>`.            │
+│  - Before starting: read handoff.md for context │
+│  - Before signaling: write a 3-5 sentence       │
+│    summary to handoff.md                        │
 ├─────────────────────────────────────────────────┤
 │  ## Output Signals                              │
 │                                                 │
@@ -55,12 +57,16 @@ The incoming signal line is omitted for the entry step (which has no predecessor
 
 The `--prompt` flag provides the **task prompt** — what the user actually wants done. This separation makes agents reusable: the same "code reviewer" agent can review different features by changing only the `--prompt`.
 
-## Output Truncation
+## Handoff
 
-The previous step's output is truncated to `max_output_bytes` (configured in `config.toml`, default 50 KB). Output exceeding this limit is cut at the nearest UTF-8 character boundary and a `[... output truncated ...]` marker is appended. Set `max_output_bytes = 0` to disable truncation and include the full output.
+Inter-step context uses a file-based handoff convention. The engine injects a `## Handoff` section into every agent prompt with:
 
-This prevents a step that produces very large output (e.g., a verbose test suite) from consuming the backend's entire context window.
+- The feature directory path (`.smithers/features/<feature-name>/`)
+- Instructions to read `handoff.md` for context from the prior step (if it exists)
+- Instructions to write a 3-5 sentence summary to `handoff.md` before emitting their signal
+
+Raw stdout is never forwarded between steps. This keeps each agent's context window clean and avoids the noise problem of passing verbose tool output, JSON streaming metadata, or full test logs between steps.
 
 ## Design Notes
 
-The engine owns prompt assembly. Agents are never responsible for knowing how to format their own signal output — the engine injects that knowledge.
+The engine owns prompt assembly. Agents are never responsible for knowing how to format their own signal output — the engine injects that knowledge. Similarly, the handoff convention is engine-injected — agent `.md` files do not need to include handoff instructions.

@@ -74,7 +74,6 @@ model = "opus"               # optional global default model
 effort = "high"              # backend-specific key-value pairs
 
 max_retries = 5              # overridable per-step in loop TOML
-# max_output_bytes = 51200   # max previous step output in prompts (default 50 KB)
 ```
 
 Per-step model and params overrides are supported in loop TOML files.

@@ -49,7 +49,6 @@ mod tests {
 loop = "tdd"
 current_step = "run-tests"
 last_signal = "pass"
-last_output = "test output"
 iteration = 7
 prompt = "Add OAuth login"
 "#,
@@ -60,7 +59,6 @@ prompt = "Add OAuth login"
         assert_eq!(checkpoint.loop_name, "tdd");
         assert_eq!(checkpoint.current_step, "run-tests");
         assert_eq!(checkpoint.last_signal, "pass");
-        assert_eq!(checkpoint.last_output, "test output");
         assert_eq!(checkpoint.iteration, 7);
         assert_eq!(checkpoint.prompt, "Add OAuth login");
     }
@@ -72,7 +70,6 @@ prompt = "Add OAuth login"
             loop_name: "review".into(),
             current_step: "lint".into(),
             last_signal: "clean".into(),
-            last_output: "output text".into(),
             iteration: 3,
             prompt: "Fix the login bug".into(),
         };

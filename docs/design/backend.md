@@ -164,4 +164,4 @@ The child process's stdout is set to `Stdio::piped()`. A read loop consumes stdo
   └──────────────────────────────────────┘
 ```
 
-Stderr from the backend is **inherited** (`Stdio::inherit()`) — passed through directly to the terminal so the user sees backend diagnostics. Stderr is not captured or included in `last_output`. This same approach applies to hooks.
+Stderr from the backend is **inherited** (`Stdio::inherit()`) — passed through directly to the terminal so the user sees backend diagnostics. Stderr is not captured. This same approach applies to hooks.

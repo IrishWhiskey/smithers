@@ -325,7 +325,6 @@ FAIL = "step_b"
             loop_name: "resume-loop".to_string(),
             current_step: "step_a".to_string(),
             last_signal: "PASS".to_string(),
-            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
         },
@@ -411,7 +410,6 @@ PASS = "LOOP_COMPLETE"
             loop_name: "test-loop".to_string(),
             current_step: "deleted_step".to_string(),
             last_signal: "PASS".to_string(),
-            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
         },
@@ -515,69 +513,6 @@ FAIL = "LOOP_COMPLETE"
 
     let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
     assert_eq!(cp.last_signal, "FAIL");
-}
-
-/// Hook receives the previous step's output on stdin.
-#[tokio::test]
-#[cfg(unix)]
-async fn hook_receives_last_output_on_stdin() {
-    let tmp = tempdir().unwrap();
-    let sd = common::create_smithers_dir(tmp.path());
-    let received_file = tmp.path().join("received_stdin.txt");
-
-    let backend = common::write_script(
-        tmp.path(),
-        "mock-backend.sh",
-        "cat > /dev/null\necho 'hello from agent'\necho PASS\n",
-    );
-    common::write_config(&sd, backend.to_str().unwrap(), 5);
-    common::write_agent(&sd, "worker", &[("PASS", "Done"), ("FAIL", "Failed")]);
-
-    // Hook captures stdin to a file and exits 0.
-    common::write_hook(
-        &sd,
-        "capture.sh",
-        &format!("cat > '{}'\necho 'hook done'\n", received_file.display()),
-    );
-
-    common::write_loop_toml(
-        &sd,
-        "stdin-loop",
-        r#"name = "stdin-loop"
-entry = "agent"
-max_iterations = 10
-
-[steps.agent]
-agent = "agents/worker.md"
-
-[steps.agent.transitions]
-PASS = "hook"
-FAIL = "agent"
-
-[steps.hook]
-hook = "hooks/capture.sh"
-
-[steps.hook.transitions]
-DONE = "LOOP_COMPLETE"
-FAIL = "agent"
-"#,
-    );
-
-    let config = load_config(&sd).unwrap();
-    let workflow = load_workflow(&sd.join("loops/stdin-loop.toml")).unwrap();
-
-    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
-    assert!(result.is_ok(), "expected Ok, got: {result:?}");
-
-    let received = fs::read_to_string(&received_file).unwrap();
-    assert!(
-        received.contains("hello from agent"),
-        "hook stdin should contain agent output, got: {received:?}"
-    );
-    assert!(
-        received.contains("PASS"),
-        "hook stdin should contain signal line, got: {received:?}"
-    );
 }
 
 // ── Validation Rejection ────────────────────────────────────────────

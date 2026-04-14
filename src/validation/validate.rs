@@ -374,7 +374,6 @@ mod tests {
                 custom: HashMap::new(),
             },
             max_retries: 5,
-            max_output_bytes: 50 * 1024,
         }
     }
 
@@ -396,7 +395,6 @@ mod tests {
                 custom,
             },
             max_retries: 5,
-            max_output_bytes: 50 * 1024,
         }
     }
 
@@ -754,7 +752,6 @@ mod tests {
                 custom: HashMap::new(),
             },
             max_retries: 5,
-            max_output_bytes: 50 * 1024,
         };
 
         let result = validate(&config, &wf, dir.path(), None);
@@ -972,7 +969,6 @@ mod tests {
             loop_name: "wrong-loop".into(),
             current_step: "code".into(),
             last_signal: "done".into(),
-            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };
@@ -995,7 +991,6 @@ mod tests {
             loop_name: "test-loop".into(),
             current_step: "deleted_step".into(),
             last_signal: "done".into(),
-            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };
@@ -1017,7 +1012,6 @@ mod tests {
             loop_name: "test-loop".into(),
             current_step: "code".into(),
             last_signal: "done".into(),
-            last_output: String::new(),
             iteration: 1,
             prompt: "Fix the bug".into(),
         };

@@ -4,7 +4,6 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
-use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
 
 use crate::agent::{load_agent, Agent};
@@ -119,43 +118,28 @@ async fn run_loop(
     std::fs::create_dir_all(&feature_dir)?;
 
     // Resolve starting step and iteration.
-    let (mut current_step_name, mut iteration, initial_last_output, initial_incoming_signal) =
-        match checkpoint {
-            Some(cp) => {
-                let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
-                    SmithersError::CheckpointStale {
-                        step: cp.current_step.clone(),
-                    }
-                })?;
-                let next = match step {
-                    Step::Agent(a) => a.transitions.get(&cp.last_signal),
-                    Step::Hook(h) => h.transitions.get(&cp.last_signal),
-                }
-                .ok_or_else(|| SmithersError::CheckpointStale {
+    let (mut current_step_name, mut iteration, initial_incoming_signal) = match checkpoint {
+        Some(cp) => {
+            let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
+                SmithersError::CheckpointStale {
                     step: cp.current_step.clone(),
-                })?;
-                if next == LOOP_COMPLETE {
-                    return Ok(());
                 }
-                // Use the checkpoint's raw step output so the resumed step
-                // receives the actual previous output rather than the signal
-                // name or the current task prompt.
-                let last_output = if cp.last_output.is_empty() {
-                    None
-                } else {
-                    Some(cp.last_output.clone())
-                };
-                (
-                    next.clone(),
-                    cp.iteration,
-                    last_output,
-                    Some(cp.last_signal.clone()),
-                )
+            })?;
+            let next = match step {
+                Step::Agent(a) => a.transitions.get(&cp.last_signal),
+                Step::Hook(h) => h.transitions.get(&cp.last_signal),
             }
-            None => (workflow.entry.clone(), 0, None, None),
-        };
+            .ok_or_else(|| SmithersError::CheckpointStale {
+                step: cp.current_step.clone(),
+            })?;
+            if next == LOOP_COMPLETE {
+                return Ok(());
+            }
+            (next.clone(), cp.iteration, Some(cp.last_signal.clone()))
+        }
+        None => (workflow.entry.clone(), 0, None),
+    };
 
-    let mut last_output: Option<String> = initial_last_output;
     // Track the signal that triggers the next step so the prompt can
     // include it as machine-generated context.
     let mut incoming_signal: Option<String> = initial_incoming_signal;
@@ -176,7 +160,7 @@ async fn run_loop(
         };
         eprintln!("\n── Step {iteration}: {current_step_name} ({step_type}) ──");
 
-        let (signal, next, step_output) = match step {
+        let (signal, next) = match step {
             Step::Agent(agent_step) => {
                 let agent = &agents[&agent_step.agent];
                 let backend_name = resolve_backend_name(agent_step, config);
@@ -186,9 +170,10 @@ async fn run_loop(
                 let prompt_ctx = PromptContext {
                     step_name: &current_step_name,
                     incoming_signal: incoming_signal.as_deref(),
+                    feature_dir: &feature_dir,
                 };
 
-                let (sig, output) = execute_agent_step(
+                let sig = execute_agent_step(
                     &AgentStepContext {
                         agent,
                         backend_instance: &backends[backend_name],
@@ -196,10 +181,8 @@ async fn run_loop(
                         max_retries,
                         step_name: &current_step_name,
                         prompt_ctx: &prompt_ctx,
-                        max_output_bytes: config.max_output_bytes,
                     },
                     prompt,
-                    last_output.as_deref(),
                     &shutdown,
                 )
                 .await?;
@@ -210,19 +193,13 @@ async fn run_loop(
                         signal: sig.clone(),
                     }
                 })?;
-                (sig, next, output)
+                (sig, next)
             }
 
             Step::Hook(hook_step) => {
                 let hook_path = smithers_dir.join(&hook_step.hook);
 
-                let (sig, output) = execute_hook_step(
-                    &hook_path,
-                    last_output.as_deref(),
-                    &hook_step.transitions,
-                    &shutdown,
-                )
-                .await?;
+                let sig = execute_hook_step(&hook_path, &hook_step.transitions, &shutdown).await?;
 
                 let next = hook_step.transitions.get(&sig).cloned().ok_or_else(|| {
                     SmithersError::NoTransitionForSignal {
@@ -230,7 +207,7 @@ async fn run_loop(
                         signal: sig.clone(),
                     }
                 })?;
-                (sig, next, output)
+                (sig, next)
             }
         };
 
@@ -240,12 +217,10 @@ async fn run_loop(
                 loop_name: workflow.name.clone(),
                 current_step: current_step_name.clone(),
                 last_signal: signal.clone(),
-                last_output: step_output.clone(),
                 iteration,
                 prompt: prompt.to_string(),
             },
         )?;
-        last_output = Some(step_output);
         incoming_signal = Some(signal.clone());
 
         if next == LOOP_COMPLETE {
@@ -267,7 +242,7 @@ async fn run_loop(
     })
 }
 
-/// Grouped parameters for [`execute_agent_step`], avoiding an 8-argument function.
+/// Grouped parameters for [`execute_agent_step`], avoiding a long argument list.
 struct AgentStepContext<'a> {
     agent: &'a Agent,
     backend_instance: &'a (Box<dyn Backend>, OutputFormat),
@@ -275,19 +250,17 @@ struct AgentStepContext<'a> {
     max_retries: u32,
     step_name: &'a str,
     prompt_ctx: &'a PromptContext<'a>,
-    max_output_bytes: usize,
 }
 
-/// Executes an agent step with retry logic. Returns `(signal, raw_output)`.
+/// Executes an agent step with retry logic. Returns the signal name.
 ///
 /// The initial attempt is not counted as a retry. After a failed attempt,
 /// up to `max_retries` additional attempts are made. Total attempts = 1 + max_retries.
 async fn execute_agent_step(
     ctx: &AgentStepContext<'_>,
     task_prompt: &str,
-    last_output: Option<&str>,
     shutdown: &AtomicBool,
-) -> Result<(String, String), SmithersError> {
+) -> Result<String, SmithersError> {
     let (backend, format) = ctx.backend_instance;
     let valid_signals: Vec<&str> = ctx.agent.outputs.keys().map(|s| s.as_str()).collect();
     let max_retries = ctx.max_retries;
@@ -299,10 +272,8 @@ async fn execute_agent_step(
         let prompt = assemble_prompt(
             ctx.agent,
             task_prompt,
-            last_output,
             retry_context.as_deref(),
             ctx.prompt_ctx,
-            ctx.max_output_bytes,
         );
         let result = backend
             .invoke(&prompt, *format, true, ctx.invoke_params)
@@ -314,7 +285,7 @@ async fn execute_agent_step(
 
         match result {
             Ok(output) => match parse_signal(&output, &valid_signals, *format) {
-                Ok(sig) => return Ok((sig, output)),
+                Ok(sig) => return Ok(sig),
                 Err(invalid) => {
                     if retries < max_retries {
                         retries += 1;
@@ -353,39 +324,22 @@ async fn execute_agent_step(
     }
 }
 
-/// Executes a hook step. Returns `(signal, stdout_output)`.
-///
-/// Stdin and stdout are handled concurrently to avoid pipe deadlocks when
-/// `last_output` exceeds the OS pipe buffer size (~64 KB on Linux).
+/// Executes a hook step. Returns the signal name.
 async fn execute_hook_step(
     hook_path: &Path,
-    last_output: Option<&str>,
     transitions: &indexmap::IndexMap<String, String>,
     shutdown: &AtomicBool,
-) -> Result<(String, String), SmithersError> {
+) -> Result<String, SmithersError> {
     let mut cmd = Command::new(hook_path);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::inherit());
-    cmd.stdin(Stdio::piped());
+    cmd.stdin(Stdio::null());
 
     let mut child = cmd.spawn()?;
 
-    let mut stdin = child.stdin.take().expect("stdin was piped");
     let stdout = child.stdout.take().expect("stdout was piped");
-
-    // Write stdin and read stdout concurrently to avoid deadlock when both
-    // pipes fill their OS buffers simultaneously.
-    let input = last_output.map(|s| s.to_string());
-    let write_fut = async {
-        if let Some(input) = input {
-            stdin.write_all(input.as_bytes()).await?;
-        }
-        drop(stdin);
-        Ok::<_, std::io::Error>(())
-    };
-    let (write_result, stdout_buf) = tokio::join!(write_fut, tee_stdout(stdout, None));
-    write_result?;
-    let stdout_buf = stdout_buf?;
+    let stdout_buf = tee_stdout(stdout, None).await?;
+    let _ = stdout_buf; // Hook stdout is displayed but not forwarded.
 
     let status = child.wait().await?;
 
@@ -394,7 +348,7 @@ async fn execute_hook_step(
     }
 
     let sig = signal_from_exit_status(status, transitions)?;
-    Ok((sig, stdout_buf))
+    Ok(sig)
 }
 
 #[cfg(test)]
@@ -450,7 +404,6 @@ mod tests {
                 custom,
             },
             max_retries,
-            max_output_bytes: 50 * 1024,
         }
     }
 
@@ -839,77 +792,6 @@ mod tests {
         assert_eq!(cp.last_signal, "FAIL");
     }
 
-    // ── last_output propagation: agent → hook ───────────────────────
-
-    #[tokio::test]
-    #[cfg(unix)]
-    async fn last_output_propagated_from_agent_to_hook() {
-        let dir = tempdir().unwrap();
-        let sd = dir.path();
-        let received_file = sd.join("received_stdin.txt");
-
-        // Agent backend outputs distinctive text + PASS.
-        let backend_script = create_script(
-            sd,
-            "mock-backend.sh",
-            "cat > /dev/null\necho 'hello from agent'\necho PASS\n",
-        );
-
-        create_agent_file(
-            sd,
-            "agents/reviewer.md",
-            &[("PASS", "Good"), ("FAIL", "Bad")],
-        );
-
-        // Hook captures stdin to a file and exits 0.
-        create_script(
-            sd,
-            "hooks/capture.sh",
-            &format!("cat > '{}'\necho hook-done\n", received_file.display()),
-        );
-
-        let workflow = make_workflow(
-            "agent",
-            10,
-            vec![
-                (
-                    "agent",
-                    make_agent_step(
-                        "agents/reviewer.md",
-                        vec![("PASS", "hook"), ("FAIL", "agent")],
-                    ),
-                ),
-                (
-                    "hook",
-                    make_hook_step("hooks/capture.sh", vec![("DONE", "LOOP_COMPLETE")]),
-                ),
-            ],
-        );
-        let config = make_config(backend_script.to_str().unwrap(), vec![], 3);
-
-        let result = run_loop(
-            &workflow,
-            &config,
-            sd,
-            "feat",
-            "Fix the bug",
-            None,
-            no_shutdown(),
-        )
-        .await;
-        assert!(result.is_ok(), "expected Ok, got: {result:?}");
-
-        let received = fs::read_to_string(&received_file).unwrap();
-        assert!(
-            received.contains("hello from agent"),
-            "hook stdin should contain agent output, got: {received:?}"
-        );
-        assert!(
-            received.contains("PASS"),
-            "hook stdin should contain the signal line, got: {received:?}"
-        );
-    }
-
     // ── SIGINT flag returns Interrupted ──────────────────────────────
 
     #[tokio::test]
@@ -973,7 +855,6 @@ mod tests {
                 loop_name: "test-loop".to_string(),
                 current_step: "step_a".to_string(),
                 last_signal: "PASS".to_string(),
-                last_output: String::new(),
                 iteration: 1,
                 prompt: "Fix the bug".to_string(),
             },

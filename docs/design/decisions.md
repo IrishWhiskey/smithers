@@ -4,7 +4,7 @@
 
 **Decision**: Pass the assembled prompt to the backend via stdin, not as a command-line argument.
 
-**Why**: Prompts can be very large (multi-page agent instructions + previous step output). `ARG_MAX` on Linux is typically 2MB, but some systems are lower. Stdin has no practical limit and avoids shell escaping bugs.
+**Why**: Prompts can be very large (multi-page agent instructions). `ARG_MAX` on Linux is typically 2MB, but some systems are lower. Stdin has no practical limit and avoids shell escaping bugs.
 
 **Trade-off**: Backends must read from stdin. Claude Code's `--print` flag reads from stdin by default, so this works. Future backends may need an adapter.
 
@@ -60,20 +60,10 @@
 
 ---
 
-## Checkpoint Stores Raw Step Output
+## File-Based Handoff Between Steps
 
-**Decision**: Persist the raw stdout from the last completed step in the checkpoint alongside the signal name.
+**Decision**: Use file-based handoff (`handoff.md`) instead of forwarding raw stdout between steps.
 
-**Why**: On resume, the next step needs the previous step's output for correct context propagation. Without it, the resumed step would run with `last_output = None`, losing context. This makes resume seamless — the resumed step sees exactly the same input it would have received in an uninterrupted run.
+**Why**: Raw stdout forwarding pollutes the receiving agent's context with JSON noise, tool call logs, and verbose output. Research across the ecosystem (Anthropic, GSD, Goose Town) consistently shows that file-based handoff with agent self-summarization produces better results by keeping context windows clean. Each agent writes a 3-5 sentence summary to `handoff.md` in the feature directory; the next agent reads it.
 
-**Trade-off**: Checkpoints can be large if a step produces verbose output (e.g., a full test suite). This is mitigated by the `max_output_bytes` config (default 50 KB), which truncates output in prompt assembly regardless of how much is stored in the checkpoint.
-
----
-
-## Output Truncation in Prompts
-
-**Decision**: Truncate previous step output to `max_output_bytes` (default 50 KB) when assembling agent prompts.
-
-**Why**: A step that produces very large output (e.g., a verbose test suite) could consume the backend's entire context window, leaving no room for the agent's own instructions. Truncation is UTF-8 safe and appends a `[... output truncated ...]` marker.
-
-**Trade-off**: Agents lose visibility into output beyond the limit. Set `max_output_bytes = 0` to disable. Agents that need full output should read from the filesystem.
+**Trade-off**: Agents must comply with the handoff convention (read/write `handoff.md`). If an agent ignores the instruction, the next agent loses context. This is mitigated by the engine injecting the handoff instructions into every prompt automatically.

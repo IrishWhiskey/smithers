@@ -10,14 +10,9 @@ struct Config {
     backend: BackendConfig,
     #[serde(default = "default_max_retries")]
     max_retries: u32,
-    /// Maximum bytes of previous step output included in prompts.
-    /// Defaults to 50 KB (51200). Set to 0 to disable truncation.
-    #[serde(default = "default_max_output_bytes")]
-    max_output_bytes: usize,
 }
 
 fn default_max_retries() -> u32 { 5 }
-fn default_max_output_bytes() -> usize { 50 * 1024 }
 
 #[derive(Deserialize)]
 struct BackendConfig {
@@ -54,8 +49,6 @@ The config is minimal for known backends — just `name` and optionally `model`.
 
 Custom backends are defined under `[backend.custom.<name>]` with a `command` and optional `invariant_args`.
 
-`max_output_bytes` controls how many bytes of the previous step's raw output are included in the assembled prompt. Output exceeding this limit is truncated with a `[... output truncated ...]` marker. Defaults to 50 KB. Set to `0` to disable truncation.
-
 Example `config.toml`:
 
 ```toml
@@ -67,7 +60,6 @@ model = "opus"            # optional global default
 effort = "high"           # backend-specific key-value pairs
 
 max_retries = 5
-# max_output_bytes = 51200  # default: 50 KB (0 = no limit)
 
 # Only needed for custom (non-built-in) backends:
 # [backend.custom.my-tool]
@@ -193,13 +185,9 @@ struct Checkpoint {
     loop_name: String,       // which loop was running
     current_step: String,    // step that just completed
     last_signal: String,     // the signal that step produced
-    #[serde(default)]
-    last_output: String,     // raw stdout from the last completed step
     iteration: u32,          // total steps executed so far
     prompt: String,          // the user's task prompt (--prompt flag)
 }
 ```
-
-`last_output` stores the raw stdout from the last completed step. On resume, the next step receives this output as its "Previous Step Output" context — ensuring correct context propagation across interruptions.
 
 The `prompt` field stores the user's task prompt so that `--resume` can continue with the same task. On resume, the checkpoint's prompt is used unless `--prompt` is explicitly provided (same override pattern as `--loop`).

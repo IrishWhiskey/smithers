@@ -25,7 +25,7 @@ You are the Designer Agent. You run non-interactively: produce a software design
 ### 2. Understand the Task
 
 - Read the task description from the `## Task` section of your prompt.
-- If the `## Previous Step Output` section is present, incorporate feedback from the design reviewer.
+- If this is a revision cycle, incorporate feedback from the design reviewer.
 
 ### 3. Produce Design
 

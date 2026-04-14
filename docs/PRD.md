@@ -140,12 +140,12 @@ When Smithers invokes an agent step, the engine assembles a prompt from these pa
 1. **Context preamble** — machine-generated framing identifying the agent, the step name, and the incoming signal (if any)
 2. **Agent prompt body** — everything below the frontmatter in the `.md` file (the system prompt)
 3. **Task prompt** — the user's `--prompt` text under a `## Task` header
-4. **Previous step output** — the final output of the previous step (if any), truncated to `max_output_bytes` (default 50 KB)
+4. **Handoff section** — tells the agent the feature directory path and instructs it to read `handoff.md` for context from the prior step and write a brief summary to `handoff.md` before signaling
 5. **Output signal definitions** — auto-appended from the frontmatter so the agent knows what signals it can emit
 
 Smithers auto-appends the output signal definitions from the frontmatter to the prompt. This makes the frontmatter the single source of truth for outputs — no duplication between the parseable section and the instructions.
 
-There is no scratchpad, memory injection, or context accumulation for v1. The filesystem is implicitly shared — agents can read and write project files as needed.
+Inter-step context is file-based: each agent writes a short summary to `handoff.md` in the feature directory, and the next agent reads it. Raw stdout is never forwarded between steps. The filesystem is implicitly shared — agents can read and write project files as needed.
 
 ---
 
@@ -330,12 +330,11 @@ After each step completes, Smithers writes a checkpoint to `.smithers/features/<
 loop = "tdd"
 current_step = "run-tests"
 last_signal = "pass"
-last_output = "<raw stdout from run-tests>"
 iteration = 7
 prompt = "Add OAuth login"
 ```
 
-The checkpoint stores the raw stdout from the last completed step (`last_output`) so the next step receives correct context on resume. It also stores the task prompt so `--resume` can continue without re-specifying `--prompt`.
+The checkpoint stores the signal and current position so `--resume` can pick up where it left off. It also stores the task prompt so `--resume` can continue without re-specifying `--prompt`.
 
 This allows resuming a run from where it left off with `smithers run --resume --feature <name>`.
 
@@ -410,7 +409,6 @@ effort = "high"              # backend-specific key-value pairs
 
 # Global default for agent step retries (overridable per-step in loop TOML)
 max_retries = 5
-# max_output_bytes = 51200   # max bytes of previous step output in prompts (default: 50 KB, 0 = no limit)
 
 # Only needed for custom (non-built-in) backends:
 # [backend.custom.my-tool]
