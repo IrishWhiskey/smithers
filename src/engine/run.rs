@@ -13,6 +13,7 @@ use crate::config::{Config, OutputFormat};
 use crate::error::SmithersError;
 use crate::workflow::{AgentStep, Step, Workflow, LOOP_COMPLETE};
 
+use super::caveman::CavemanLevel;
 use super::hook_signal::signal_from_exit_status;
 use super::parse_signal::parse_signal;
 use super::prompt::{assemble_prompt, PromptContext};
@@ -61,7 +62,15 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
 }
 
 /// Build InvokeParams for an agent step, merging step overrides with global defaults.
-fn resolve_invoke_params(agent_step: &AgentStep, config: &Config) -> InvokeParams {
+///
+/// Also extracts the reserved `caveman` key from the merged params (so it never
+/// leaks into backend argv) and returns the parsed level alongside the params.
+/// Validation is expected to have rejected malformed values before this runs;
+/// a bogus value here indicates an internal consistency bug.
+fn resolve_invoke_params(
+    agent_step: &AgentStep,
+    config: &Config,
+) -> (InvokeParams, Option<CavemanLevel>) {
     let model = agent_step
         .backend
         .as_ref()
@@ -75,7 +84,12 @@ fn resolve_invoke_params(agent_step: &AgentStep, config: &Config) -> InvokeParam
         params.extend(step_backend.params().clone());
     }
 
-    InvokeParams { model, params }
+    let caveman_level = params.remove("caveman").and_then(|v| {
+        CavemanLevel::parse(&v)
+            .expect("caveman value should have been validated before run")
+    });
+
+    (InvokeParams { model, params }, caveman_level)
 }
 
 async fn run_loop(
@@ -165,13 +179,13 @@ async fn run_loop(
                 let agent = &agents[&agent_step.agent];
                 let backend_name = resolve_backend_name(agent_step, config);
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
-                let invoke_params = resolve_invoke_params(agent_step, config);
+                let (invoke_params, caveman_level) = resolve_invoke_params(agent_step, config);
 
                 let prompt_ctx = PromptContext {
                     step_name: &current_step_name,
                     incoming_signal: incoming_signal.as_deref(),
                     feature_dir: &feature_dir,
-                    caveman: None,
+                    caveman: caveman_level,
                 };
 
                 let sig = execute_agent_step(
