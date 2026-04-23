@@ -10,7 +10,7 @@ use crate::agent::{load_agent, Agent};
 use crate::backend::{create_backend, resolve_format, Backend, InvokeParams};
 use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
-use crate::error::SmithersError;
+use crate::error::{SmithersError, ValidationError, ValidationResult};
 use crate::workflow::{AgentStep, Step, Workflow, LOOP_COMPLETE};
 
 use super::caveman::CavemanLevel;
@@ -65,12 +65,15 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
 ///
 /// Also extracts the reserved `caveman` key from the merged params (so it never
 /// leaks into backend argv) and returns the parsed level alongside the params.
-/// Validation is expected to have rejected malformed values before this runs;
-/// a bogus value here indicates an internal consistency bug.
+///
+/// Returns a `Validation` error if the `caveman` value is malformed. The CLI
+/// path runs pre-flight validation that catches this earlier, but
+/// `engine::run` is public API and callers may invoke it without validation.
 fn resolve_invoke_params(
     agent_step: &AgentStep,
+    step_name: &str,
     config: &Config,
-) -> (InvokeParams, Option<CavemanLevel>) {
+) -> Result<(InvokeParams, Option<CavemanLevel>), SmithersError> {
     let model = agent_step
         .backend
         .as_ref()
@@ -84,11 +87,20 @@ fn resolve_invoke_params(
         params.extend(step_backend.params().clone());
     }
 
-    let caveman_level = params.remove("caveman").and_then(|v| {
-        CavemanLevel::parse(&v).expect("caveman value should have been validated before run")
-    });
+    let caveman_level = match params.remove("caveman") {
+        Some(v) => CavemanLevel::parse(&v).map_err(|_| {
+            SmithersError::Validation(ValidationResult {
+                errors: vec![ValidationError::InvalidCavemanLevel {
+                    location: format!(" in step '{step_name}'"),
+                    value: v,
+                }],
+                warnings: vec![],
+            })
+        })?,
+        None => None,
+    };
 
-    (InvokeParams { model, params }, caveman_level)
+    Ok((InvokeParams { model, params }, caveman_level))
 }
 
 async fn run_loop(
@@ -178,7 +190,8 @@ async fn run_loop(
                 let agent = &agents[&agent_step.agent];
                 let backend_name = resolve_backend_name(agent_step, config);
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
-                let (invoke_params, caveman_level) = resolve_invoke_params(agent_step, config);
+                let (invoke_params, caveman_level) =
+                    resolve_invoke_params(agent_step, &current_step_name, config)?;
 
                 let prompt_ctx = PromptContext {
                     step_name: &current_step_name,
@@ -911,5 +924,56 @@ mod tests {
         assert_eq!(cp.current_step, "step_b");
         assert_eq!(cp.last_signal, "PASS");
         assert_eq!(cp.iteration, 2);
+    }
+
+    // ── Invalid caveman value surfaces as Validation error, not panic ──
+    //
+    // Regression: `engine::run` is public API; callers that invoke it
+    // without running `validation::validate` first must still get a
+    // recoverable error for a malformed `caveman` param instead of a panic.
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn invalid_caveman_value_returns_validation_error() {
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\necho PASS\n");
+        create_agent_file(sd, "agents/reviewer.md", &[("PASS", "Good")]);
+
+        let workflow = make_workflow(
+            "code",
+            10,
+            vec![(
+                "code",
+                make_agent_step("agents/reviewer.md", vec![("PASS", "LOOP_COMPLETE")]),
+            )],
+        );
+        let mut config = make_config(script.to_str().unwrap(), vec![], 3);
+        config
+            .backend
+            .params
+            .insert("caveman".to_string(), "bogus".to_string());
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
+
+        match result {
+            Err(SmithersError::Validation(vr)) => {
+                assert!(vr.has_errors());
+                let msg = vr.to_string();
+                assert!(msg.contains("invalid caveman level 'bogus'"), "got: {msg}");
+                assert!(msg.contains("step 'code'"), "got: {msg}");
+            }
+            other => panic!("expected Validation error, got: {other:?}"),
+        }
     }
 }
