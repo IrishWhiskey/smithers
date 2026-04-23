@@ -5,6 +5,7 @@ use crate::agent::parse_agent;
 use crate::backend::create_backend;
 use crate::checkpoint::Checkpoint;
 use crate::config::Config;
+use crate::engine::CavemanLevel;
 use crate::error::{ValidationError, ValidationResult, ValidationWarning};
 use crate::workflow::{Step, Workflow, LOOP_COMPLETE};
 
@@ -26,6 +27,7 @@ pub fn validate(
 
     validate_workflow_structure(workflow, &mut errors);
     validate_default_backend(config, &mut errors);
+    validate_caveman(&config.backend.params, String::new(), &mut errors);
 
     // Cache parsed agents to avoid redundant file I/O.
     let mut agent_cache: HashMap<PathBuf, Option<crate::agent::Agent>> = HashMap::new();
@@ -194,6 +196,11 @@ fn validate_agent_step(
                 }
             }
         }
+        validate_caveman(
+            backend_config.params(),
+            format!(" in step '{step_name}'"),
+            errors,
+        );
     }
 
     for target in agent_step.transitions.values() {
@@ -277,6 +284,27 @@ fn validate_checkpoint(
     }
 }
 
+/// Validate the reserved `caveman` params key at one scope layer.
+///
+/// `location` is either `""` (global `[backend.params]`) or
+/// `" in step '<name>'"` (per-step override). Layers are validated
+/// independently — a valid step override does not silently rescue a malformed
+/// global, and vice versa.
+fn validate_caveman(
+    params: &HashMap<String, String>,
+    location: String,
+    errors: &mut Vec<ValidationError>,
+) {
+    if let Some(value) = params.get("caveman") {
+        if CavemanLevel::parse(value).is_err() {
+            errors.push(ValidationError::InvalidCavemanLevel {
+                location,
+                value: value.clone(),
+            });
+        }
+    }
+}
+
 /// BFS from `entry` to find all reachable steps.
 fn reachable_steps(workflow: &Workflow) -> HashSet<String> {
     let mut visited = HashSet::new();
@@ -348,7 +376,9 @@ mod tests {
     use crate::checkpoint::Checkpoint;
     use crate::config::{BackendConfig, Config, CustomBackendDef};
     use crate::error::{ValidationError, ValidationWarning};
-    use crate::workflow::{AgentStep, BackendStepConfig, HookStep, Step, Workflow};
+    use crate::workflow::{
+        AgentStep, BackendStepConfig, BackendStepOverride, HookStep, Step, Workflow,
+    };
 
     use super::validate;
 
@@ -1040,6 +1070,149 @@ mod tests {
             "unexpected errors: {non_cli_errors:?}"
         );
         assert!(result.warnings.is_empty());
+    }
+
+    // ── Caveman reserved key ────────────────────────────────────────
+
+    #[test]
+    fn caveman_global_bogus_value_rejected() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+        let wf = valid_workflow(&agent_file);
+
+        let mut config = valid_config();
+        config
+            .backend
+            .params
+            .insert("caveman".into(), "bogus".into());
+
+        let result = validate(&config, &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::InvalidCavemanLevel { location, value }
+                if location.is_empty() && value == "bogus"
+        )));
+    }
+
+    #[test]
+    fn caveman_step_bogus_value_rejected() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut transitions = HashMap::new();
+        transitions.insert("done".into(), "LOOP_COMPLETE".into());
+        transitions.insert("error".into(), "LOOP_COMPLETE".into());
+
+        let mut step_params = HashMap::new();
+        step_params.insert("caveman".into(), "nonsense".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "code".into(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: Some(BackendStepConfig::Full(BackendStepOverride {
+                    name: None,
+                    model: None,
+                    params: step_params,
+                })),
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "code".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::InvalidCavemanLevel { location, value }
+                if location == " in step 'code'" && value == "nonsense"
+        )));
+    }
+
+    #[test]
+    fn caveman_off_accepted_at_both_layers() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut transitions = HashMap::new();
+        transitions.insert("done".into(), "LOOP_COMPLETE".into());
+        transitions.insert("error".into(), "LOOP_COMPLETE".into());
+
+        let mut step_params = HashMap::new();
+        step_params.insert("caveman".into(), "off".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "code".into(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: Some(BackendStepConfig::Full(BackendStepOverride {
+                    name: None,
+                    model: None,
+                    params: step_params,
+                })),
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "code".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let mut config = valid_config();
+        config.backend.params.insert("caveman".into(), "OFF".into());
+
+        let result = validate(&config, &wf, dir.path(), None);
+        assert!(
+            !result
+                .errors
+                .iter()
+                .any(|e| matches!(e, ValidationError::InvalidCavemanLevel { .. })),
+            "unexpected caveman error: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn caveman_all_six_levels_accepted() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+        let wf = valid_workflow(&agent_file);
+
+        for level in [
+            "lite",
+            "full",
+            "ultra",
+            "wenyan-lite",
+            "wenyan-full",
+            "wenyan-ultra",
+        ] {
+            let mut config = valid_config();
+            config
+                .backend
+                .params
+                .insert("caveman".into(), level.into());
+            let result = validate(&config, &wf, dir.path(), None);
+            assert!(
+                !result
+                    .errors
+                    .iter()
+                    .any(|e| matches!(e, ValidationError::InvalidCavemanLevel { .. })),
+                "level '{level}' unexpectedly rejected: {:?}",
+                result.errors
+            );
+        }
     }
 
     // ── Multiple errors collected ───────────────────────────────────
