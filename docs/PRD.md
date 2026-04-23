@@ -420,6 +420,10 @@ Known backends (e.g., `"claude"`) have their command and invariant args baked in
 
 Per-step overrides are supported in loop TOML files via the `backend` field on each step, supporting both a string form (`backend = "codex"`) and a table form with `model` and `params` overrides.
 
+### Prompt Skills
+
+Some `[backend.params]` keys are reserved by Smithers and configure engine-level prompt behaviour rather than producing CLI flags. The only such skill today is **caveman**: setting `caveman = "<level>"` injects a response-style compression preamble before the output-signal definitions, reducing output tokens while leaving signals, code blocks, and error messages untouched. Supported levels are `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, plus the sentinel `off` (used per-step to disable a global default). Validation rejects any other value before the engine runs. See `docs/design/backend.md` and `docs/design/prompt-assembly.md` for details.
+
 ### Adding New Backends
 
 The backend interface is a Rust trait. Adding a new backend is a matter of implementing the trait in a new file within `src/backend/` and registering it in the backend factory — no changes to core loop logic required.

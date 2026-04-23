@@ -27,6 +27,11 @@ This section shows the complete prompt that an agent backend receives, assembled
 │  - Before signaling: write a 3-5 sentence       │
 │    summary to handoff.md                        │
 ├─────────────────────────────────────────────────┤
+│  ## Response Style       (only if caveman set)  │
+│                                                 │
+│  <level-specific compression directive +        │
+│   signal-preservation guard>                    │
+├─────────────────────────────────────────────────┤
 │  ## Output Signals                              │
 │                                                 │
 │  You MUST end your response with exactly one    │
@@ -66,6 +71,12 @@ Inter-step context uses a file-based handoff convention. The engine injects a `#
 - Instructions to write a 3-5 sentence summary to `handoff.md` before emitting their signal
 
 Raw stdout is never forwarded between steps. This keeps each agent's context window clean and avoids the noise problem of passing verbose tool output, JSON streaming metadata, or full test logs between steps.
+
+## Response Style (caveman)
+
+When the reserved `caveman` key is set on `[backend.params]` (globally or per-step), the engine injects a `## Response Style` section immediately before `## Output Signals`. The section contains a level-specific compression directive (six levels: `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`) plus a shared signal-preservation guard instructing the agent that signals and code blocks must appear verbatim.
+
+Placement right before the signal list is deliberate: LLMs weight recency, so the style instruction lands next to the signal definitions it must respect. The `caveman` key is stripped from `InvokeParams.params` before backend invocation, so it never leaks into the CLI argv. See `docs/design/backend.md` for the reserved-key convention and the full list of valid values.
 
 ## Design Notes
 

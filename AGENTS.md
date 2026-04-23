@@ -72,6 +72,7 @@ Each module's `mod.rs` re-exports public items from its sibling files so externa
 - **Atomic checkpoint writes**: Write to temp file, then rename. Prevents corruption on kill.
 - **No feature directory cleanup**: `smithers run` without `--resume` does NOT delete `features/<name>/`.
 - **Git**: Never use `git -C <path>`. Always run git commands from the working directory directly.
+- **`caveman` is a reserved `[backend.params]` key**: not forwarded as a CLI flag — the engine peels it off before `Backend::invoke`. Validation rejects unknown values. Valid levels: `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, `off`.
 
 ## Git & Branching
 

@@ -49,6 +49,16 @@ InvokeParams {
 
 This avoids the combinatorial explosion of defining separate backend entries for every model/effort combination, while keeping the schema stable across backends.
 
+### Reserved `params` Keys
+
+Some keys in `[backend.params]` are reserved by Smithers and are **not** forwarded to the backend CLI. They configure engine behaviour instead.
+
+| Key | Purpose | Valid values |
+|-----|---------|--------------|
+| `caveman` | Inject a response-style compression preamble into the agent prompt before `## Output Signals`. See `docs/design/prompt-assembly.md`. | `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, `off` |
+
+Values are case-insensitive. The reserved sentinel `off` disables caveman for a step even when a global default is set. Pre-run validation rejects any other value with `ValidationError::InvalidCavemanLevel`, so malformed configs fail fast before any backend is invoked. The engine strips reserved keys from `InvokeParams.params` before dispatch so they never appear as CLI flags.
+
 ---
 
 ## Invariant Args
