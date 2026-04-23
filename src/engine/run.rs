@@ -171,6 +171,7 @@ async fn run_loop(
                     step_name: &current_step_name,
                     incoming_signal: incoming_signal.as_deref(),
                     feature_dir: &feature_dir,
+                    caveman: None,
                 };
 
                 let sig = execute_agent_step(
