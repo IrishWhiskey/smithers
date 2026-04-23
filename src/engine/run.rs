@@ -547,18 +547,16 @@ mod tests {
         let script = create_script(
             sd,
             "mock-backend.sh",
-            &format!(
-                "cat > /dev/null\n\
-                 STATE=\"$1\"\n\
-                 COUNT=$(cat \"$STATE\" 2>/dev/null || echo 0)\n\
-                 COUNT=$((COUNT + 1))\n\
-                 echo $COUNT > \"$STATE\"\n\
-                 if [ $COUNT -lt 2 ]; then\n\
-                   echo INVALID\n\
-                 else\n\
-                   echo PASS\n\
-                 fi\n"
-            ),
+            "cat > /dev/null\n\
+             STATE=\"$1\"\n\
+             COUNT=$(cat \"$STATE\" 2>/dev/null || echo 0)\n\
+             COUNT=$((COUNT + 1))\n\
+             echo $COUNT > \"$STATE\"\n\
+             if [ $COUNT -lt 2 ]; then\n\
+               echo INVALID\n\
+             else\n\
+               echo PASS\n\
+             fi\n",
         );
         create_agent_file(
             sd,
@@ -609,18 +607,16 @@ mod tests {
         let script = create_script(
             sd,
             "mock-backend.sh",
-            &format!(
-                "cat > /dev/null\n\
-                 STATE=\"$1\"\n\
-                 COUNT=$(cat \"$STATE\" 2>/dev/null || echo 0)\n\
-                 COUNT=$((COUNT + 1))\n\
-                 echo $COUNT > \"$STATE\"\n\
-                 if [ $COUNT -lt 2 ]; then\n\
-                   exit 1\n\
-                 else\n\
-                   echo PASS\n\
-                 fi\n"
-            ),
+            "cat > /dev/null\n\
+             STATE=\"$1\"\n\
+             COUNT=$(cat \"$STATE\" 2>/dev/null || echo 0)\n\
+             COUNT=$((COUNT + 1))\n\
+             echo $COUNT > \"$STATE\"\n\
+             if [ $COUNT -lt 2 ]; then\n\
+               exit 1\n\
+             else\n\
+               echo PASS\n\
+             fi\n",
         );
         create_agent_file(
             sd,

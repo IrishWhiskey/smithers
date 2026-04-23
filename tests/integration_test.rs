@@ -667,3 +667,172 @@ fn init_scaffolds_valid_structure() {
         );
     }
 }
+
+// ── Built-in Backend Integration ────────────────────────────────────
+
+/// Serializes tests that must mutate process-global `PATH`. Tokio runs
+/// `#[tokio::test]` functions concurrently by default, so without this lock
+/// one test could restore `PATH` while another is still spawning its mock
+/// binary, causing nondeterministic `BackendCliNotFound` failures.
+///
+/// A `tokio::sync::Mutex` is used (not `std::sync::Mutex`) because the guard
+/// must be held across `.await` points and `tokio::sync::MutexGuard` is `Send`.
+#[cfg(unix)]
+static PATH_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// RAII guard that restores `PATH` on drop, so panics and assertion failures
+/// cannot leave the process with a tempdir on `PATH`.
+#[cfg(unix)]
+struct PathRestore(String);
+
+#[cfg(unix)]
+impl Drop for PathRestore {
+    fn drop(&mut self) {
+        std::env::set_var("PATH", &self.0);
+    }
+}
+
+/// Helper: run a single-agent loop with a built-in backend name.
+///
+/// Creates a mock script with the backend's command name on the PATH and
+/// writes the received argv to `argv_out` (one line per arg, NUL-separated
+/// inside each line via a safe delimiter). Callers inspect `argv_out` after
+/// the run to assert argv-construction contracts.
+#[cfg(unix)]
+async fn run_with_builtin_backend(
+    backend_name: &str,
+    command_name: &str,
+) -> (smithers::checkpoint::Checkpoint, Vec<String>) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    // Create a bin dir with a mock script named after the backend's command.
+    // The script captures argv to `argv_out` (one line per arg) so the test
+    // can verify argv construction, then drains stdin and prints DONE.
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let argv_out = tmp.path().join("argv.out");
+    let script_path = bin_dir.join(command_name);
+    let script_body = format!(
+        "#!/bin/bash\n\
+         : > '{argv}'\n\
+         for a in \"$@\"; do printf '%s\\n' \"$a\" >> '{argv}'; done\n\
+         cat > /dev/null\n\
+         echo DONE\n",
+        argv = argv_out.display()
+    );
+    fs::write(&script_path, script_body).unwrap();
+    fs::set_permissions(&script_path, fs::Permissions::from_mode(0o755)).unwrap();
+
+    // Serialize PATH mutation across concurrent tokio tests. The guard is
+    // held for the full duration of the run so that no other PATH-mutating
+    // test can observe a partially-restored PATH.
+    let _path_lock = PATH_LOCK.lock().await;
+    let orig_path = std::env::var("PATH").unwrap_or_default();
+    let _restore = PathRestore(orig_path.clone());
+    let new_path = format!("{}:{}", bin_dir.display(), orig_path);
+    std::env::set_var("PATH", &new_path);
+
+    common::write_builtin_config(&sd, backend_name, 5);
+    common::write_agent(&sd, "worker", &[("DONE", "Task complete")]);
+
+    common::write_loop_toml(
+        &sd,
+        "builtin-test",
+        r#"name = "builtin-test"
+entry = "work"
+max_iterations = 5
+
+[steps.work]
+agent = "agents/worker.md"
+
+[steps.work.transitions]
+DONE = "LOOP_COMPLETE"
+"#,
+    );
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/builtin-test.toml")).unwrap();
+
+    let vr = validate(&config, &workflow, &sd, None);
+    assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
+
+    let result = engine::run(&workflow, &config, &sd, "feat", "Do the thing", None).await;
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+
+    let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
+    let argv: Vec<String> = fs::read_to_string(&argv_out)
+        .unwrap()
+        .lines()
+        .map(|s| s.to_string())
+        .collect();
+
+    // `_restore` and `_path_lock` drop here, restoring PATH and releasing
+    // the mutex only after all observations are complete.
+    (cp, argv)
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn opencode_backend_runs() {
+    let (cp, argv) = run_with_builtin_backend("opencode", "opencode").await;
+    assert_eq!(cp.last_signal, "DONE");
+    assert_eq!(cp.iteration, 1);
+
+    // Contract: opencode is invoked with the `run` subcommand first.
+    // With no positional message, opencode reads the prompt from stdin
+    // (verified empirically against opencode v0.x — see opencode_backend.rs).
+    assert_eq!(argv.first().map(String::as_str), Some("run"));
+    // No --dangerously-skip-permissions (that's a Claude flag).
+    assert!(!argv.iter().any(|a| a == "--dangerously-skip-permissions"));
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn gemini_backend_runs() {
+    let (cp, argv) = run_with_builtin_backend("gemini", "gemini").await;
+    assert_eq!(cp.last_signal, "DONE");
+    assert_eq!(cp.iteration, 1);
+
+    // Contract: gemini requires `--yolo` for autonomous operation and
+    // `-p ""` (with empty value) to enable headless mode while the prompt
+    // arrives via stdin, per `gemini --help`.
+    assert!(argv.iter().any(|a| a == "--yolo"));
+    let p_idx = argv
+        .iter()
+        .position(|a| a == "-p")
+        .expect("gemini must pass -p for headless mode");
+    assert_eq!(
+        argv.get(p_idx + 1).map(String::as_str),
+        Some(""),
+        "-p value must be empty string (prompt comes via stdin)"
+    );
+}
+
+#[tokio::test]
+#[cfg(unix)]
+async fn codex_backend_runs() {
+    let (cp, argv) = run_with_builtin_backend("codex", "codex").await;
+    assert_eq!(cp.last_signal, "DONE");
+    assert_eq!(cp.iteration, 1);
+
+    // Contract: codex uses `exec` subcommand, bypasses approvals for
+    // autonomous operation, disables ANSI color so signal parsing sees
+    // raw text, and terminates with `-` to mark stdin as the prompt source.
+    assert_eq!(argv.first().map(String::as_str), Some("exec"));
+    assert!(argv
+        .iter()
+        .any(|a| a == "--dangerously-bypass-approvals-and-sandbox"));
+    let color_idx = argv
+        .iter()
+        .position(|a| a == "--color")
+        .expect("codex must pass --color for deterministic output");
+    assert_eq!(argv.get(color_idx + 1).map(String::as_str), Some("never"));
+    assert_eq!(
+        argv.last().map(String::as_str),
+        Some("-"),
+        "codex invocation must end with `-` stdin marker"
+    );
+}

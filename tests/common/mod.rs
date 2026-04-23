@@ -26,6 +26,19 @@ command = "{backend_command}"
     fs::write(smithers_dir.join("config.toml"), content).unwrap();
 }
 
+/// Writes a `config.toml` with a built-in backend name (e.g. "opencode",
+/// "gemini", "codex") and no custom backend definitions.
+pub fn write_builtin_config(smithers_dir: &Path, backend_name: &str, max_retries: u32) {
+    let content = format!(
+        r#"max_retries = {max_retries}
+
+[backend]
+name = "{backend_name}"
+"#
+    );
+    fs::write(smithers_dir.join("config.toml"), content).unwrap();
+}
+
 /// Writes an agent `.md` file into `smithers_dir/agents/<name>.md`.
 pub fn write_agent(smithers_dir: &Path, name: &str, outputs: &[(&str, &str)]) {
     let mut yaml = String::new();

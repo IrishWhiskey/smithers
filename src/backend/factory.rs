@@ -2,11 +2,14 @@ use crate::config::{Config, CustomBackendDef};
 use crate::error::{BackendError, SmithersError};
 
 use super::claude_code::ClaudeCodeBackend;
+use super::codex::CodexBackend;
 use super::custom::CustomBackend;
+use super::gemini_cli::GeminiCliBackend;
+use super::opencode::OpencodeBackend;
 use super::Backend;
 
 /// Known (built-in) backend names.
-const KNOWN_BACKENDS: &[&str] = &["claude"];
+const KNOWN_BACKENDS: &[&str] = &["claude", "opencode", "gemini", "codex"];
 
 /// Returns true if the backend name is a known built-in backend.
 pub fn is_known_backend(name: &str) -> bool {
@@ -20,6 +23,9 @@ pub fn is_known_backend(name: &str) -> bool {
 pub fn create_backend(name: &str, config: &Config) -> Result<Box<dyn Backend>, SmithersError> {
     match name {
         "claude" => Ok(Box::new(ClaudeCodeBackend::new())),
+        "opencode" => Ok(Box::new(OpencodeBackend::new())),
+        "gemini" => Ok(Box::new(GeminiCliBackend::new())),
+        "codex" => Ok(Box::new(CodexBackend::new())),
         _ => {
             if let Some(def) = config.backend.custom.get(name) {
                 Ok(Box::new(CustomBackend::new(def)))
@@ -104,6 +110,45 @@ mod tests {
     #[test]
     fn is_known_backend_claude() {
         assert!(is_known_backend("claude"));
+    }
+
+    #[test]
+    fn create_opencode_backend_succeeds() {
+        let config = minimal_config();
+        let result = create_backend("opencode", &config);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().command(), "opencode");
+    }
+
+    #[test]
+    fn create_gemini_backend_succeeds() {
+        let config = minimal_config();
+        let result = create_backend("gemini", &config);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().command(), "gemini");
+    }
+
+    #[test]
+    fn create_codex_backend_succeeds() {
+        let config = minimal_config();
+        let result = create_backend("codex", &config);
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap().command(), "codex");
+    }
+
+    #[test]
+    fn is_known_backend_opencode() {
+        assert!(is_known_backend("opencode"));
+    }
+
+    #[test]
+    fn is_known_backend_gemini() {
+        assert!(is_known_backend("gemini"));
+    }
+
+    #[test]
+    fn is_known_backend_codex() {
+        assert!(is_known_backend("codex"));
     }
 
     #[test]
