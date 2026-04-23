@@ -52,7 +52,6 @@ mod tests {
             backend: BackendConfig {
                 name: "claude".into(),
                 model: None,
-                caveman: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
             },
@@ -73,7 +72,6 @@ mod tests {
             backend: BackendConfig {
                 name: "claude".into(),
                 model: None,
-                caveman: None,
                 params: HashMap::new(),
                 custom,
             },

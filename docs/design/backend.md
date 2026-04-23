@@ -49,25 +49,25 @@ InvokeParams {
 
 This avoids the combinatorial explosion of defining separate backend entries for every model/effort combination, while keeping the schema stable across backends.
 
-### Engine-Level `caveman` Field
+### Reserved `params.caveman` Key
 
-`caveman` is a first-class typed field on `[backend]` (and on per-step `[steps.x.backend]` overrides), parallel to `model`. It is **not** part of `[backend.params]` and **never** flows to the backend CLI — it configures engine behaviour only.
+`caveman` is a reserved key inside `[backend.params]` (and per-step `[steps.x.backend.params]`). It configures engine behaviour, not backend CLI args: the engine parses it, injects the corresponding prompt preamble, then strips it before backend invocation.
 
 ```toml
 [backend]
 name = "claude"
-caveman = "full"
 
 [backend.params]
+caveman = "full"
 effort = "high"
 ```
 
 Per-step override:
 
 ```toml
-[steps.code.backend]
+[steps.code.backend.params]
 caveman = "off"
-params = { effort = "low" }
+effort = "low"
 ```
 
 | Purpose | Valid values |
@@ -76,7 +76,7 @@ params = { effort = "low" }
 
 Values are case-insensitive. The sentinel `off` disables caveman for a step even when a global default is set. Each layer (global + per-step) is parsed independently — a valid step override does not mask a malformed global, and vice versa. Pre-run validation rejects any other value with `ValidationError::InvalidCavemanLevel`, so malformed configs fail fast before any backend is invoked.
 
-The field lives exclusively on `[backend]` / `[steps.x.backend]`. It has no presence in `[backend.params]`, which remains a pure pass-through namespace forwarded verbatim to the backend CLI.
+Outside this reserved key, `[backend.params]` remains the generic pass-through namespace that backends translate into CLI flags.
 
 ---
 

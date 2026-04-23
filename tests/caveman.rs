@@ -1,7 +1,7 @@
 //! Integration coverage for caveman-mode resolution, prompt injection, and
 //! validation. Uses a mock backend script that captures both the prompt
-//! (stdin) and the argv list so we can assert that the `caveman` key never
-//! leaks into backend command-line flags.
+//! (stdin) and the argv list so we can assert that the reserved
+//! `backend.params.caveman` key never leaks into backend command-line flags.
 
 mod common;
 
@@ -62,8 +62,8 @@ invariant_args = ["{prompt}", "{argv}"]
     fs::write(smithers_dir.join("config.toml"), content).unwrap();
 }
 
-/// Builds a single-step workflow with the given per-step `[steps.x.backend]`
-/// table appended verbatim (may be empty).
+/// Builds a single-step workflow with the given per-step backend block
+/// appended verbatim (may be empty).
 fn write_single_step_workflow(smithers_dir: &Path, step_backend_block: &str) {
     common::write_agent(smithers_dir, "greeter", &[("PASS", "done")]);
     let content = format!(
@@ -95,7 +95,7 @@ async fn run_capture(
     let argv_file = tmp.path().join("argv.txt");
 
     let global_block = match global_caveman {
-        Some(v) => format!("caveman = \"{v}\"\n"),
+        Some(v) => format!("\n[backend.params]\ncaveman = \"{v}\"\n"),
         None => String::new(),
     };
     write_capture_config(
@@ -107,7 +107,7 @@ async fn run_capture(
     );
 
     let step_backend_block = match step_caveman {
-        Some(v) => format!("\n[steps.greet.backend]\ncaveman = \"{v}\"\n"),
+        Some(v) => format!("\n[steps.greet.backend.params]\ncaveman = \"{v}\"\n"),
         None => String::new(),
     };
     write_single_step_workflow(&sd, &step_backend_block);
@@ -224,7 +224,7 @@ fn validation_rejects_bogus_global() {
         backend.to_str().unwrap(),
         &prompt_file,
         &argv_file,
-        "caveman = \"bogus\"\n",
+        "\n[backend.params]\ncaveman = \"bogus\"\n",
     );
     write_single_step_workflow(&sd, "");
 
@@ -246,7 +246,10 @@ fn validation_rejects_bogus_step() {
     let prompt_file = tmp.path().join("p");
     let argv_file = tmp.path().join("a");
     write_capture_config(&sd, backend.to_str().unwrap(), &prompt_file, &argv_file, "");
-    write_single_step_workflow(&sd, "\n[steps.greet.backend]\ncaveman = \"nonsense\"\n");
+    write_single_step_workflow(
+        &sd,
+        "\n[steps.greet.backend.params]\ncaveman = \"nonsense\"\n",
+    );
 
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/simple.toml")).unwrap();
