@@ -164,6 +164,72 @@ mod tests {
         }
     }
 
+    // Persistence directive is the main reason drift returns mid-response.
+    // Every level asset must carry the "ACTIVE EVERY RESPONSE" clause so the
+    // LLM is pressured to hold the style through long agent bodies.
+    #[test]
+    fn each_preamble_contains_persistence_directive() {
+        for level in [
+            CavemanLevel::Lite,
+            CavemanLevel::Full,
+            CavemanLevel::Ultra,
+            CavemanLevel::WenyanLite,
+            CavemanLevel::WenyanFull,
+            CavemanLevel::WenyanUltra,
+        ] {
+            let p = preamble_for(level);
+            assert!(
+                p.contains("ACTIVE EVERY RESPONSE"),
+                "level {:?} missing persistence directive",
+                level
+            );
+        }
+    }
+
+    // Agents in this repo write commits, PR bodies, and handoff files. Those
+    // outputs should stay in normal English — the preamble must call that out
+    // explicitly or agents will caveman-ify commit messages and PR bodies.
+    #[test]
+    fn each_preamble_exempts_commits() {
+        for level in [
+            CavemanLevel::Lite,
+            CavemanLevel::Full,
+            CavemanLevel::Ultra,
+            CavemanLevel::WenyanLite,
+            CavemanLevel::WenyanFull,
+            CavemanLevel::WenyanUltra,
+        ] {
+            let p = preamble_for(level);
+            assert!(
+                p.contains("commit"),
+                "level {:?} missing commit/PR exemption",
+                level
+            );
+        }
+    }
+
+    // Not/Yes rewrite anchors the target starting token. Without it, LLMs
+    // default to polite filler openers. Every level carries one so the first
+    // few tokens of each response are already in-style.
+    #[test]
+    fn each_preamble_contains_not_yes_anchor() {
+        for level in [
+            CavemanLevel::Lite,
+            CavemanLevel::Full,
+            CavemanLevel::Ultra,
+            CavemanLevel::WenyanLite,
+            CavemanLevel::WenyanFull,
+            CavemanLevel::WenyanUltra,
+        ] {
+            let p = preamble_for(level);
+            assert!(
+                p.contains("Not:") && p.contains("Yes:"),
+                "level {:?} missing Not/Yes anchor",
+                level
+            );
+        }
+    }
+
     // Guards against include_str! path typos silently embedding the wrong file.
     #[test]
     fn each_preamble_contains_distinguishing_token() {
