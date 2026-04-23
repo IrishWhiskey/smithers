@@ -1,8 +1,7 @@
 //! Caveman-mode response-style preambles injected into agent prompts.
 //!
 //! See `docs/design/prompt-assembly.md` for the injection slot and
-//! `docs/design/backend.md` for the reserved `backend.params.caveman`
-//! convention.
+//! `docs/design/backend.md` for the typed `caveman` field convention.
 
 use std::fmt;
 

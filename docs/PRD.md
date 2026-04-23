@@ -422,7 +422,7 @@ Per-step overrides are supported in loop TOML files via the `backend` field on e
 
 ### Prompt Skills
 
-Engine-level prompt skills are configured via reserved keys inside `[backend.params]` (and per-step `[steps.x.backend.params]` overrides). The only such skill today is **caveman**: setting `caveman = "<level>"` injects a response-style compression preamble before the output-signal definitions, reducing output tokens while leaving signals, code blocks, and error messages untouched. Supported levels are `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, plus the sentinel `off` (used per-step to disable a global default). Validation rejects any other value before the engine runs, and the engine strips this reserved key before backend invocation. See `docs/design/backend.md` and `docs/design/prompt-assembly.md` for details.
+Engine-level prompt skills live on dedicated typed fields of the `[backend]` table (and per-step backend overrides), separate from the pass-through `[backend.params]` map. The only such skill today is **caveman**: setting `caveman = "<level>"` injects a response-style compression preamble before the output-signal definitions, reducing output tokens while leaving signals, code blocks, and error messages untouched. Supported levels are `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, plus the sentinel `off` (used per-step to disable a global default). Validation rejects any other value before the engine runs. See `docs/design/backend.md` and `docs/design/prompt-assembly.md` for details.
 
 ### Adding New Backends
 

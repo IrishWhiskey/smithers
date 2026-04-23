@@ -50,6 +50,10 @@ pub struct BackendStepOverride {
     pub name: Option<String>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Engine-level caveman level override for this step. Not forwarded to the
+    /// backend CLI. See `docs/design/backend.md`.
+    #[serde(default)]
+    pub caveman: Option<String>,
     #[serde(default)]
     pub params: HashMap<String, String>,
 }
@@ -78,6 +82,14 @@ impl BackendStepConfig {
         match self {
             BackendStepConfig::Name(_) => &EMPTY,
             BackendStepConfig::Full(full) => &full.params,
+        }
+    }
+
+    /// Returns the caveman level override if set.
+    pub fn caveman(&self) -> Option<&str> {
+        match self {
+            BackendStepConfig::Name(_) => None,
+            BackendStepConfig::Full(full) => full.caveman.as_deref(),
         }
     }
 }

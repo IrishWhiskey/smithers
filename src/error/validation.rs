@@ -91,7 +91,7 @@ pub enum ValidationError {
     #[error("checkpoint references step '{0}' which does not exist in loop")]
     CheckpointStepNotFound(String),
 
-    // Reserved `caveman` params key — see docs/design/backend.md.
+    // Typed `caveman` field on `[backend]` / `[steps.x.backend]`.
     #[error("invalid caveman level '{value}'{location}: valid values are lite, full, ultra, wenyan-lite, wenyan-full, wenyan-ultra, off")]
     InvalidCavemanLevel { location: String, value: String },
 }

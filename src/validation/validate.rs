@@ -28,7 +28,7 @@ pub fn validate(
     validate_workflow_structure(workflow, &mut errors);
     validate_default_backend(config, &mut errors);
     validate_caveman(
-        config.backend.params.get("caveman").map(|s| s.as_str()),
+        config.backend.caveman.as_deref(),
         String::new(),
         &mut errors,
     );
@@ -201,7 +201,7 @@ fn validate_agent_step(
             }
         }
         validate_caveman(
-            backend_config.params().get("caveman").map(|s| s.as_str()),
+            backend_config.caveman(),
             format!(" in step '{step_name}'"),
             errors,
         );
@@ -288,9 +288,9 @@ fn validate_checkpoint(
     }
 }
 
-/// Validate reserved `params.caveman` at one scope layer.
+/// Validate the typed `caveman` field at one scope layer.
 ///
-/// `location` is either `""` (global `[backend.params].caveman`) or
+/// `location` is either `""` (global `[backend]` field) or
 /// `" in step '<name>'"` (per-step override). Layers are validated
 /// independently — a valid step override does not silently rescue a malformed
 /// global, and vice versa.
@@ -400,6 +400,7 @@ mod tests {
             backend: BackendConfig {
                 name: "claude".into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
             },
@@ -421,6 +422,7 @@ mod tests {
             backend: BackendConfig {
                 name: name.into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom,
             },
@@ -778,6 +780,7 @@ mod tests {
             backend: BackendConfig {
                 name: "nonexistent_backend".into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
             },
@@ -1081,10 +1084,7 @@ mod tests {
         let wf = valid_workflow(&agent_file);
 
         let mut config = valid_config();
-        config
-            .backend
-            .params
-            .insert("caveman".into(), "bogus".into());
+        config.backend.caveman = Some("bogus".into());
 
         let result = validate(&config, &wf, dir.path(), None);
         assert!(result.errors.iter().any(|e| matches!(
@@ -1103,8 +1103,6 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut params = HashMap::new();
-        params.insert("caveman".into(), "nonsense".into());
         let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
@@ -1113,7 +1111,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params,
+                    caveman: Some("nonsense".into()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions,
@@ -1144,8 +1143,6 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut params = HashMap::new();
-        params.insert("caveman".into(), "off".into());
         let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
@@ -1154,7 +1151,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params,
+                    caveman: Some("off".into()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions,
@@ -1169,7 +1167,7 @@ mod tests {
         };
 
         let mut config = valid_config();
-        config.backend.params.insert("caveman".into(), "OFF".into());
+        config.backend.caveman = Some("OFF".into());
 
         let result = validate(&config, &wf, dir.path(), None);
         assert!(
@@ -1197,7 +1195,7 @@ mod tests {
             "wenyan-ultra",
         ] {
             let mut config = valid_config();
-            config.backend.params.insert("caveman".into(), level.into());
+            config.backend.caveman = Some(level.into());
             let result = validate(&config, &wf, dir.path(), None);
             assert!(
                 !result
