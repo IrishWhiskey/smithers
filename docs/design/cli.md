@@ -38,7 +38,7 @@ Notes:
 
 The `init` command writes a complete, runnable example so the user can `smithers run` immediately after init. If a `.smithers/` directory already exists, init returns `SmithersError::AlreadyInitialized`.
 
-All scaffold content is embedded in the binary via `include_str!()` macros pointing to `examples/scaffold/`.
+All scaffold content is embedded in the binary via `include_str!()` macros pointing to `assets/scaffold/`.
 
 ### Generated Files
 

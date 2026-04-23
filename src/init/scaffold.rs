@@ -3,17 +3,17 @@ use std::path::Path;
 
 use crate::error::SmithersError;
 
-const CONFIG_TOML: &str = include_str!("../../examples/scaffold/config.toml");
-const GITIGNORE: &str = include_str!("../../examples/scaffold/.gitignore");
+const CONFIG_TOML: &str = include_str!("../../assets/scaffold/config.toml");
+const GITIGNORE: &str = include_str!("../../assets/scaffold/.gitignore");
 
-const AGENT_DESIGNER: &str = include_str!("../../examples/scaffold/agents/designer.md");
+const AGENT_DESIGNER: &str = include_str!("../../assets/scaffold/agents/designer.md");
 const AGENT_DESIGN_REVIEWER: &str =
-    include_str!("../../examples/scaffold/agents/design_reviewer.md");
-const AGENT_DEVELOPER: &str = include_str!("../../examples/scaffold/agents/developer.md");
-const AGENT_DOCUMENTER: &str = include_str!("../../examples/scaffold/agents/documenter.md");
-const AGENT_CODE_REVIEWER: &str = include_str!("../../examples/scaffold/agents/code_reviewer.md");
+    include_str!("../../assets/scaffold/agents/design_reviewer.md");
+const AGENT_DEVELOPER: &str = include_str!("../../assets/scaffold/agents/developer.md");
+const AGENT_DOCUMENTER: &str = include_str!("../../assets/scaffold/agents/documenter.md");
+const AGENT_CODE_REVIEWER: &str = include_str!("../../assets/scaffold/agents/code_reviewer.md");
 
-const LOOP_SIMPLE: &str = include_str!("../../examples/scaffold/loops/simple.toml");
+const LOOP_SIMPLE: &str = include_str!("../../assets/scaffold/loops/simple.toml");
 
 pub fn init(target_dir: &Path) -> Result<(), SmithersError> {
     let smithers_dir = target_dir.join(".smithers");
