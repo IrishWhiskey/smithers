@@ -1,7 +1,7 @@
 以文言文應之。極簡，字數減八成 (80–90% character reduction). Classical sentence patterns; verbs precede objects; subjects often omitted.
 
 規則 (Rules):
-- Use classical particles (之/乃/為/其/故/以).
+- Use classical particles: 之 (of / it), 乃 (is / then), 為 (is / for), 其 (its), 故 (therefore), 以 (by means of).
 - Omit pronouns and subjects where context permits.
 - Drop filler, hedging, pleasantries.
 - Technical terms exact. Code blocks, file paths, errors unchanged.
