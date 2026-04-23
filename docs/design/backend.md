@@ -49,15 +49,34 @@ InvokeParams {
 
 This avoids the combinatorial explosion of defining separate backend entries for every model/effort combination, while keeping the schema stable across backends.
 
-### Reserved `params` Keys
+### Engine-Level `caveman` Field
 
-Some keys in `[backend.params]` are reserved by Smithers and are **not** forwarded to the backend CLI. They configure engine behaviour instead.
+`caveman` is a first-class typed field on `[backend]` (and on per-step `[steps.x.backend]` overrides), parallel to `model`. It is **not** part of `[backend.params]` and **never** flows to the backend CLI — it configures engine behaviour only.
 
-| Key | Purpose | Valid values |
-|-----|---------|--------------|
-| `caveman` | Inject a response-style compression preamble into the agent prompt before `## Output Signals`. See `docs/design/prompt-assembly.md`. | `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, `off` |
+```toml
+[backend]
+name = "claude"
+caveman = "full"
 
-Values are case-insensitive. The reserved sentinel `off` disables caveman for a step even when a global default is set. Pre-run validation rejects any other value with `ValidationError::InvalidCavemanLevel`, so malformed configs fail fast before any backend is invoked. The engine strips reserved keys from `InvokeParams.params` before dispatch so they never appear as CLI flags.
+[backend.params]
+effort = "high"
+```
+
+Per-step override:
+
+```toml
+[steps.code.backend]
+caveman = "off"
+params = { effort = "low" }
+```
+
+| Purpose | Valid values |
+|---------|--------------|
+| Inject a response-style compression preamble into the agent prompt before `## Output Signals`. See `docs/design/prompt-assembly.md`. | `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, `off` |
+
+Values are case-insensitive. The sentinel `off` disables caveman for a step even when a global default is set. Each layer (global + per-step) is parsed independently — a valid step override does not mask a malformed global, and vice versa. Pre-run validation rejects any other value with `ValidationError::InvalidCavemanLevel`, so malformed configs fail fast before any backend is invoked.
+
+`[backend.params]` remains a pure pass-through namespace: every entry is forwarded to the backend CLI. Custom backends may legitimately use a `caveman` key under `params` (e.g. `params = { caveman = "strict" }` → `--caveman strict`) without colliding with the engine-level field.
 
 ---
 

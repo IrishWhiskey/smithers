@@ -27,7 +27,11 @@ pub fn validate(
 
     validate_workflow_structure(workflow, &mut errors);
     validate_default_backend(config, &mut errors);
-    validate_caveman(&config.backend.params, String::new(), &mut errors);
+    validate_caveman(
+        config.backend.caveman.as_deref(),
+        String::new(),
+        &mut errors,
+    );
 
     // Cache parsed agents to avoid redundant file I/O.
     let mut agent_cache: HashMap<PathBuf, Option<crate::agent::Agent>> = HashMap::new();
@@ -197,7 +201,7 @@ fn validate_agent_step(
             }
         }
         validate_caveman(
-            backend_config.params(),
+            backend_config.caveman(),
             format!(" in step '{step_name}'"),
             errors,
         );
@@ -284,22 +288,18 @@ fn validate_checkpoint(
     }
 }
 
-/// Validate the reserved `caveman` params key at one scope layer.
+/// Validate the typed `caveman` field at one scope layer.
 ///
-/// `location` is either `""` (global `[backend.params]`) or
+/// `location` is either `""` (global `[backend]` field) or
 /// `" in step '<name>'"` (per-step override). Layers are validated
 /// independently — a valid step override does not silently rescue a malformed
 /// global, and vice versa.
-fn validate_caveman(
-    params: &HashMap<String, String>,
-    location: String,
-    errors: &mut Vec<ValidationError>,
-) {
-    if let Some(value) = params.get("caveman") {
-        if CavemanLevel::parse(value).is_err() {
+fn validate_caveman(value: Option<&str>, location: String, errors: &mut Vec<ValidationError>) {
+    if let Some(v) = value {
+        if CavemanLevel::parse(v).is_err() {
             errors.push(ValidationError::InvalidCavemanLevel {
                 location,
-                value: value.clone(),
+                value: v.to_string(),
             });
         }
     }
@@ -400,6 +400,7 @@ mod tests {
             backend: BackendConfig {
                 name: "claude".into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
             },
@@ -421,6 +422,7 @@ mod tests {
             backend: BackendConfig {
                 name: name.into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom,
             },
@@ -778,6 +780,7 @@ mod tests {
             backend: BackendConfig {
                 name: "nonexistent_backend".into(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom: HashMap::new(),
             },
@@ -1081,10 +1084,7 @@ mod tests {
         let wf = valid_workflow(&agent_file);
 
         let mut config = valid_config();
-        config
-            .backend
-            .params
-            .insert("caveman".into(), "bogus".into());
+        config.backend.caveman = Some("bogus".into());
 
         let result = validate(&config, &wf, dir.path(), None);
         assert!(result.errors.iter().any(|e| matches!(
@@ -1103,9 +1103,6 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut step_params = HashMap::new();
-        step_params.insert("caveman".into(), "nonsense".into());
-
         let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
@@ -1114,7 +1111,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params: step_params,
+                    caveman: Some("nonsense".into()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions,
@@ -1145,9 +1143,6 @@ mod tests {
         transitions.insert("done".into(), "LOOP_COMPLETE".into());
         transitions.insert("error".into(), "LOOP_COMPLETE".into());
 
-        let mut step_params = HashMap::new();
-        step_params.insert("caveman".into(), "off".into());
-
         let mut steps = IndexMap::new();
         steps.insert(
             "code".into(),
@@ -1156,7 +1151,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params: step_params,
+                    caveman: Some("off".into()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions,
@@ -1171,7 +1167,7 @@ mod tests {
         };
 
         let mut config = valid_config();
-        config.backend.params.insert("caveman".into(), "OFF".into());
+        config.backend.caveman = Some("OFF".into());
 
         let result = validate(&config, &wf, dir.path(), None);
         assert!(
@@ -1199,7 +1195,7 @@ mod tests {
             "wenyan-ultra",
         ] {
             let mut config = valid_config();
-            config.backend.params.insert("caveman".into(), level.into());
+            config.backend.caveman = Some(level.into());
             let result = validate(&config, &wf, dir.path(), None);
             assert!(
                 !result

@@ -63,14 +63,16 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
 
 /// Build InvokeParams for an agent step, merging step overrides with global defaults.
 ///
-/// Also extracts the reserved `caveman` key from the merged params (so it never
-/// leaks into backend argv) and returns the parsed level alongside the params.
+/// Reads the engine-level `caveman` field from the global backend config and
+/// the per-step backend override, parsing each layer independently so a
+/// malformed value at either layer surfaces rather than being masked. The
+/// field is typed and separate from `params`, so `[backend.params]` is a
+/// pure pass-through namespace — nothing is stripped.
 ///
 /// Returns a `Validation` error if the `caveman` value is malformed at either
 /// layer. The CLI path runs pre-flight validation that catches this earlier,
 /// but `engine::run` is public API and callers may invoke it without
-/// validation. Each layer is parsed independently so a malformed global value
-/// is not silently masked by a valid step-level override (or vice versa).
+/// validation.
 fn resolve_invoke_params(
     agent_step: &AgentStep,
     step_name: &str,
@@ -84,25 +86,22 @@ fn resolve_invoke_params(
         .or_else(|| config.backend.model.clone());
 
     // Parse caveman at each layer independently. Outer `Option` = whether the
-    // key was set at that layer; inner `Option<CavemanLevel>` = parsed value
+    // field was set at that layer; inner `Option<CavemanLevel>` = parsed value
     // (with `None` for the `off` sentinel).
-    let global_caveman = parse_caveman_layer(config.backend.params.get("caveman"), "")?;
+    let global_caveman = parse_caveman_layer(config.backend.caveman.as_deref(), "")?;
     let step_caveman = parse_caveman_layer(
-        agent_step
-            .backend
-            .as_ref()
-            .and_then(|b| b.params().get("caveman")),
+        agent_step.backend.as_ref().and_then(|b| b.caveman()),
         &format!(" in step '{step_name}'"),
     )?;
     // Step wins over global; `off` at the step layer disables a global default.
     let caveman_level = step_caveman.or(global_caveman).flatten();
 
-    // Build the merged param map for the backend, dropping the reserved key.
+    // Build the merged param map for the backend. `caveman` is no longer
+    // reserved, so any entry under `[backend.params]` flows through verbatim.
     let mut params = config.backend.params.clone();
     if let Some(step_backend) = agent_step.backend.as_ref() {
         params.extend(step_backend.params().clone());
     }
-    params.remove("caveman");
 
     Ok((InvokeParams { model, params }, caveman_level))
 }
@@ -110,7 +109,7 @@ fn resolve_invoke_params(
 /// Parse a `caveman` value from a single layer, returning a `Validation` error
 /// tagged with `location` if the value is malformed.
 fn parse_caveman_layer(
-    value: Option<&String>,
+    value: Option<&str>,
     location: &str,
 ) -> Result<Option<Option<CavemanLevel>>, SmithersError> {
     match value {
@@ -118,7 +117,7 @@ fn parse_caveman_layer(
             SmithersError::Validation(ValidationResult {
                 errors: vec![ValidationError::InvalidCavemanLevel {
                     location: location.to_string(),
-                    value: v.clone(),
+                    value: v.to_string(),
                 }],
                 warnings: vec![],
             })
@@ -451,6 +450,7 @@ mod tests {
             backend: BackendConfig {
                 name: "mock".to_string(),
                 model: None,
+                caveman: None,
                 params: HashMap::new(),
                 custom,
             },
@@ -974,10 +974,7 @@ mod tests {
             )],
         );
         let mut config = make_config(script.to_str().unwrap(), vec![], 3);
-        config
-            .backend
-            .params
-            .insert("caveman".to_string(), "bogus".to_string());
+        config.backend.caveman = Some("bogus".to_string());
 
         let result = run_loop(
             &workflow,
@@ -1018,8 +1015,6 @@ mod tests {
         create_agent_file(sd, "agents/reviewer.md", &[("PASS", "Good")]);
 
         // Step provides a valid `caveman = "off"` override, masking the bad global.
-        let mut step_params = HashMap::new();
-        step_params.insert("caveman".to_string(), "off".to_string());
         let mut t = HashMap::new();
         t.insert("PASS".to_string(), "LOOP_COMPLETE".to_string());
 
@@ -1031,7 +1026,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params: step_params,
+                    caveman: Some("off".to_string()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions: t,
@@ -1045,10 +1041,7 @@ mod tests {
         };
 
         let mut config = make_config(script.to_str().unwrap(), vec![], 3);
-        config
-            .backend
-            .params
-            .insert("caveman".to_string(), "bogus".to_string());
+        config.backend.caveman = Some("bogus".to_string());
 
         let result = run_loop(
             &workflow,
@@ -1088,8 +1081,6 @@ mod tests {
         let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\necho PASS\n");
         create_agent_file(sd, "agents/reviewer.md", &[("PASS", "Good")]);
 
-        let mut step_params = HashMap::new();
-        step_params.insert("caveman".to_string(), "nonsense".to_string());
         let mut t = HashMap::new();
         t.insert("PASS".to_string(), "LOOP_COMPLETE".to_string());
 
@@ -1101,7 +1092,8 @@ mod tests {
                 backend: Some(BackendStepConfig::Full(BackendStepOverride {
                     name: None,
                     model: None,
-                    params: step_params,
+                    caveman: Some("nonsense".to_string()),
+                    params: HashMap::new(),
                 })),
                 max_retries: None,
                 transitions: t,
@@ -1116,10 +1108,7 @@ mod tests {
 
         // Valid global; malformed step.
         let mut config = make_config(script.to_str().unwrap(), vec![], 3);
-        config
-            .backend
-            .params
-            .insert("caveman".to_string(), "full".to_string());
+        config.backend.caveman = Some("full".to_string());
 
         let result = run_loop(
             &workflow,

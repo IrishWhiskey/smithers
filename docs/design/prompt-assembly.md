@@ -74,9 +74,9 @@ Raw stdout is never forwarded between steps. This keeps each agent's context win
 
 ## Response Style (caveman)
 
-When the reserved `caveman` key is set on `[backend.params]` (globally or per-step), the engine injects a `## Response Style` section immediately before `## Output Signals`. The section contains a level-specific compression directive (six levels: `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`) plus a shared signal-preservation guard instructing the agent that signals and code blocks must appear verbatim.
+When the typed `caveman` field is set on `[backend]` (globally or per-step), the engine injects a `## Response Style` section immediately before `## Output Signals`. The section contains a level-specific compression directive (six levels: `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`) plus a shared signal-preservation guard instructing the agent that signals and code blocks must appear verbatim.
 
-Placement right before the signal list is deliberate: LLMs weight recency, so the style instruction lands next to the signal definitions it must respect. The `caveman` key is stripped from `InvokeParams.params` before backend invocation, so it never leaks into the CLI argv. See `docs/design/backend.md` for the reserved-key convention and the full list of valid values.
+Placement right before the signal list is deliberate: LLMs weight recency, so the style instruction lands next to the signal definitions it must respect. Because `caveman` is a first-class field separate from `[backend.params]`, it never appears in backend argv — nothing is stripped. See `docs/design/backend.md` for the field convention and the full list of valid values.
 
 ## Design Notes
 

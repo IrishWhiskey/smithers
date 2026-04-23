@@ -422,7 +422,7 @@ Per-step overrides are supported in loop TOML files via the `backend` field on e
 
 ### Prompt Skills
 
-Some `[backend.params]` keys are reserved by Smithers and configure engine-level prompt behaviour rather than producing CLI flags. The only such skill today is **caveman**: setting `caveman = "<level>"` injects a response-style compression preamble before the output-signal definitions, reducing output tokens while leaving signals, code blocks, and error messages untouched. Supported levels are `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, plus the sentinel `off` (used per-step to disable a global default). Validation rejects any other value before the engine runs. See `docs/design/backend.md` and `docs/design/prompt-assembly.md` for details.
+Engine-level prompt skills live on dedicated typed fields of the `[backend]` table (and per-step backend overrides), separate from the pass-through `[backend.params]` map. The only such skill today is **caveman**: setting `caveman = "<level>"` injects a response-style compression preamble before the output-signal definitions, reducing output tokens while leaving signals, code blocks, and error messages untouched. Supported levels are `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, plus the sentinel `off` (used per-step to disable a global default). Validation rejects any other value before the engine runs. Because `caveman` is its own field, `[backend.params]` remains a pure pass-through namespace — custom backends can still use a `caveman` CLI flag without collision. See `docs/design/backend.md` and `docs/design/prompt-assembly.md` for details.
 
 ### Adding New Backends
 

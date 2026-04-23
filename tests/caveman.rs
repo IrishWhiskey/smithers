@@ -44,18 +44,17 @@ fn write_capture_config(
     backend_command: &str,
     prompt_file: &Path,
     argv_file: &Path,
-    extra: &str,
+    backend_extra: &str,
 ) {
     let content = format!(
         r#"max_retries = 2
 
 [backend]
 name = "mock"
-
+{backend_extra}
 [backend.custom.mock]
 command = "{backend_command}"
 invariant_args = ["{prompt}", "{argv}"]
-{extra}
 "#,
         prompt = prompt_file.display(),
         argv = argv_file.display(),
@@ -96,7 +95,7 @@ async fn run_capture(
     let argv_file = tmp.path().join("argv.txt");
 
     let global_block = match global_caveman {
-        Some(v) => format!("[backend.params]\ncaveman = \"{v}\"\n"),
+        Some(v) => format!("caveman = \"{v}\"\n"),
         None => String::new(),
     };
     write_capture_config(
@@ -108,7 +107,7 @@ async fn run_capture(
     );
 
     let step_backend_block = match step_caveman {
-        Some(v) => format!("\n[steps.greet.backend]\nparams = {{ caveman = \"{v}\" }}\n"),
+        Some(v) => format!("\n[steps.greet.backend]\ncaveman = \"{v}\"\n"),
         None => String::new(),
     };
     write_single_step_workflow(&sd, &step_backend_block);
@@ -211,6 +210,61 @@ async fn all_six_levels_inject_distinguishing_token() {
     }
 }
 
+// ── Pass-through: `params.caveman` is not reserved ──────────────────
+//
+// Regression guard for review-3: with caveman promoted to a typed field,
+// `[backend.params].caveman` is no longer swallowed. A custom backend that
+// legitimately expects `--caveman <value>` on argv still receives it.
+#[tokio::test]
+#[cfg(unix)]
+async fn params_caveman_passes_through_to_backend_argv() {
+    let tmp = Box::leak(Box::new(tempdir().unwrap()));
+    let sd = common::create_smithers_dir(tmp.path());
+    let backend = write_capture_backend(tmp.path());
+    let prompt_file = tmp.path().join("prompt.txt");
+    let argv_file = tmp.path().join("argv.txt");
+
+    // Global engine-level caveman OFF; backend param `caveman` that must
+    // flow through as a CLI flag.
+    write_capture_config(
+        &sd,
+        backend.to_str().unwrap(),
+        &prompt_file,
+        &argv_file,
+        "\n[backend.params]\ncaveman = \"pass-through\"\n",
+    );
+    write_single_step_workflow(&sd, "");
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/simple.toml")).unwrap();
+    let vr = validate(&config, &workflow, &sd, None);
+    assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
+
+    engine::run(&workflow, &config, &sd, "feat", "Do it", None)
+        .await
+        .expect("engine run");
+
+    let argv: Vec<String> = fs::read_to_string(&argv_file)
+        .unwrap()
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    assert!(
+        argv.iter().any(|a| a == "--caveman"),
+        "expected `--caveman` flag in argv, got: {argv:?}"
+    );
+    assert!(
+        argv.iter().any(|a| a == "pass-through"),
+        "expected `pass-through` value in argv, got: {argv:?}"
+    );
+
+    let prompt = fs::read_to_string(&prompt_file).unwrap();
+    assert!(
+        !prompt.contains("## Response Style"),
+        "no engine-level caveman was set, but response style was injected"
+    );
+}
+
 // ── Validation scenarios ────────────────────────────────────────────
 
 #[test]
@@ -225,7 +279,7 @@ fn validation_rejects_bogus_global() {
         backend.to_str().unwrap(),
         &prompt_file,
         &argv_file,
-        "[backend.params]\ncaveman = \"bogus\"\n",
+        "caveman = \"bogus\"\n",
     );
     write_single_step_workflow(&sd, "");
 
@@ -247,10 +301,7 @@ fn validation_rejects_bogus_step() {
     let prompt_file = tmp.path().join("p");
     let argv_file = tmp.path().join("a");
     write_capture_config(&sd, backend.to_str().unwrap(), &prompt_file, &argv_file, "");
-    write_single_step_workflow(
-        &sd,
-        "\n[steps.greet.backend]\nparams = { caveman = \"nonsense\" }\n",
-    );
+    write_single_step_workflow(&sd, "\n[steps.greet.backend]\ncaveman = \"nonsense\"\n");
 
     let config = load_config(&sd).unwrap();
     let workflow = load_workflow(&sd.join("loops/simple.toml")).unwrap();
