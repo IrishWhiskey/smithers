@@ -66,9 +66,11 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
 /// Also extracts the reserved `caveman` key from the merged params (so it never
 /// leaks into backend argv) and returns the parsed level alongside the params.
 ///
-/// Returns a `Validation` error if the `caveman` value is malformed. The CLI
-/// path runs pre-flight validation that catches this earlier, but
-/// `engine::run` is public API and callers may invoke it without validation.
+/// Returns a `Validation` error if the `caveman` value is malformed at either
+/// layer. The CLI path runs pre-flight validation that catches this earlier,
+/// but `engine::run` is public API and callers may invoke it without
+/// validation. Each layer is parsed independently so a malformed global value
+/// is not silently masked by a valid step-level override (or vice versa).
 fn resolve_invoke_params(
     agent_step: &AgentStep,
     step_name: &str,
@@ -81,26 +83,48 @@ fn resolve_invoke_params(
         .map(|s| s.to_string())
         .or_else(|| config.backend.model.clone());
 
-    // Start with global params, then overlay step-level params (step wins on conflict).
+    // Parse caveman at each layer independently. Outer `Option` = whether the
+    // key was set at that layer; inner `Option<CavemanLevel>` = parsed value
+    // (with `None` for the `off` sentinel).
+    let global_caveman = parse_caveman_layer(config.backend.params.get("caveman"), "")?;
+    let step_caveman = parse_caveman_layer(
+        agent_step
+            .backend
+            .as_ref()
+            .and_then(|b| b.params().get("caveman")),
+        &format!(" in step '{step_name}'"),
+    )?;
+    // Step wins over global; `off` at the step layer disables a global default.
+    let caveman_level = step_caveman.or(global_caveman).flatten();
+
+    // Build the merged param map for the backend, dropping the reserved key.
     let mut params = config.backend.params.clone();
     if let Some(step_backend) = agent_step.backend.as_ref() {
         params.extend(step_backend.params().clone());
     }
+    params.remove("caveman");
 
-    let caveman_level = match params.remove("caveman") {
-        Some(v) => CavemanLevel::parse(&v).map_err(|_| {
+    Ok((InvokeParams { model, params }, caveman_level))
+}
+
+/// Parse a `caveman` value from a single layer, returning a `Validation` error
+/// tagged with `location` if the value is malformed.
+fn parse_caveman_layer(
+    value: Option<&String>,
+    location: &str,
+) -> Result<Option<Option<CavemanLevel>>, SmithersError> {
+    match value {
+        Some(v) => CavemanLevel::parse(v).map(Some).map_err(|_| {
             SmithersError::Validation(ValidationResult {
                 errors: vec![ValidationError::InvalidCavemanLevel {
-                    location: format!(" in step '{step_name}'"),
-                    value: v,
+                    location: location.to_string(),
+                    value: v.clone(),
                 }],
                 warnings: vec![],
             })
-        })?,
-        None => None,
-    };
-
-    Ok((InvokeParams { model, params }, caveman_level))
+        }),
+        None => Ok(None),
+    }
 }
 
 async fn run_loop(
@@ -971,6 +995,150 @@ mod tests {
                 assert!(vr.has_errors());
                 let msg = vr.to_string();
                 assert!(msg.contains("invalid caveman level 'bogus'"), "got: {msg}");
+            }
+            other => panic!("expected Validation error, got: {other:?}"),
+        }
+    }
+
+    // ── Malformed global caveman not masked by step override ───────────
+    //
+    // Regression: a bad global `caveman` value must still surface even when a
+    // step-level override would resolve to a valid effective level. Previously
+    // the merge-then-parse flow dropped the bad global silently when the step
+    // overwrote it (e.g. `off` or `full`).
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn invalid_global_caveman_not_masked_by_step_override() {
+        use crate::workflow::{BackendStepConfig, BackendStepOverride};
+
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\necho PASS\n");
+        create_agent_file(sd, "agents/reviewer.md", &[("PASS", "Good")]);
+
+        // Step provides a valid `caveman = "off"` override, masking the bad global.
+        let mut step_params = HashMap::new();
+        step_params.insert("caveman".to_string(), "off".to_string());
+        let mut t = HashMap::new();
+        t.insert("PASS".to_string(), "LOOP_COMPLETE".to_string());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "code".to_string(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from("agents/reviewer.md"),
+                backend: Some(BackendStepConfig::Full(BackendStepOverride {
+                    name: None,
+                    model: None,
+                    params: step_params,
+                })),
+                max_retries: None,
+                transitions: t,
+            }),
+        );
+        let workflow = Workflow {
+            name: "test-loop".to_string(),
+            entry: "code".to_string(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let mut config = make_config(script.to_str().unwrap(), vec![], 3);
+        config
+            .backend
+            .params
+            .insert("caveman".to_string(), "bogus".to_string());
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
+
+        match result {
+            Err(SmithersError::Validation(vr)) => {
+                assert!(vr.has_errors());
+                let msg = vr.to_string();
+                assert!(msg.contains("invalid caveman level 'bogus'"), "got: {msg}");
+                // Location must point at the global layer, not the step.
+                assert!(
+                    !msg.contains("step 'code'"),
+                    "global error misreported as step-level: {msg}"
+                );
+            }
+            other => panic!("expected Validation error, got: {other:?}"),
+        }
+    }
+
+    // ── Malformed step caveman surfaces even with valid global ─────────
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn invalid_step_caveman_not_masked_by_global() {
+        use crate::workflow::{BackendStepConfig, BackendStepOverride};
+
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\necho PASS\n");
+        create_agent_file(sd, "agents/reviewer.md", &[("PASS", "Good")]);
+
+        let mut step_params = HashMap::new();
+        step_params.insert("caveman".to_string(), "nonsense".to_string());
+        let mut t = HashMap::new();
+        t.insert("PASS".to_string(), "LOOP_COMPLETE".to_string());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "code".to_string(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from("agents/reviewer.md"),
+                backend: Some(BackendStepConfig::Full(BackendStepOverride {
+                    name: None,
+                    model: None,
+                    params: step_params,
+                })),
+                max_retries: None,
+                transitions: t,
+            }),
+        );
+        let workflow = Workflow {
+            name: "test-loop".to_string(),
+            entry: "code".to_string(),
+            max_iterations: 10,
+            steps,
+        };
+
+        // Valid global; malformed step.
+        let mut config = make_config(script.to_str().unwrap(), vec![], 3);
+        config
+            .backend
+            .params
+            .insert("caveman".to_string(), "full".to_string());
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Fix the bug",
+            None,
+            no_shutdown(),
+        )
+        .await;
+
+        match result {
+            Err(SmithersError::Validation(vr)) => {
+                let msg = vr.to_string();
+                assert!(
+                    msg.contains("invalid caveman level 'nonsense'"),
+                    "got: {msg}"
+                );
                 assert!(msg.contains("step 'code'"), "got: {msg}");
             }
             other => panic!("expected Validation error, got: {other:?}"),
