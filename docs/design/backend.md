@@ -76,7 +76,7 @@ params = { effort = "low" }
 
 Values are case-insensitive. The sentinel `off` disables caveman for a step even when a global default is set. Each layer (global + per-step) is parsed independently — a valid step override does not mask a malformed global, and vice versa. Pre-run validation rejects any other value with `ValidationError::InvalidCavemanLevel`, so malformed configs fail fast before any backend is invoked.
 
-`[backend.params]` remains a pure pass-through namespace: every entry is forwarded to the backend CLI. Custom backends may legitimately use a `caveman` key under `params` (e.g. `params = { caveman = "strict" }` → `--caveman strict`) without colliding with the engine-level field.
+The field lives exclusively on `[backend]` / `[steps.x.backend]`. It has no presence in `[backend.params]`, which remains a pure pass-through namespace forwarded verbatim to the backend CLI.
 
 ---
 
