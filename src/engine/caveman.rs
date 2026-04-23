@@ -83,8 +83,14 @@ mod tests {
 
     #[test]
     fn parse_all_levels() {
-        assert_eq!(CavemanLevel::parse("lite").unwrap(), Some(CavemanLevel::Lite));
-        assert_eq!(CavemanLevel::parse("full").unwrap(), Some(CavemanLevel::Full));
+        assert_eq!(
+            CavemanLevel::parse("lite").unwrap(),
+            Some(CavemanLevel::Lite)
+        );
+        assert_eq!(
+            CavemanLevel::parse("full").unwrap(),
+            Some(CavemanLevel::Full)
+        );
         assert_eq!(
             CavemanLevel::parse("ultra").unwrap(),
             Some(CavemanLevel::Ultra)
@@ -111,7 +117,10 @@ mod tests {
 
     #[test]
     fn parse_is_case_insensitive() {
-        assert_eq!(CavemanLevel::parse("FULL").unwrap(), Some(CavemanLevel::Full));
+        assert_eq!(
+            CavemanLevel::parse("FULL").unwrap(),
+            Some(CavemanLevel::Full)
+        );
         assert_eq!(
             CavemanLevel::parse("Wenyan-Ultra").unwrap(),
             Some(CavemanLevel::WenyanUltra)

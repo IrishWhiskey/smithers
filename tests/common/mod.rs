@@ -1,3 +1,8 @@
+// Integration-test helpers. Rust compiles each `tests/*.rs` as a separate
+// binary, so any helper not used by a given binary triggers dead-code warnings
+// there — silence the whole module rather than sprinkling per-fn attributes.
+#![allow(dead_code)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 

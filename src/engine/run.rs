@@ -85,8 +85,7 @@ fn resolve_invoke_params(
     }
 
     let caveman_level = params.remove("caveman").and_then(|v| {
-        CavemanLevel::parse(&v)
-            .expect("caveman value should have been validated before run")
+        CavemanLevel::parse(&v).expect("caveman value should have been validated before run")
     });
 
     (InvokeParams { model, params }, caveman_level)

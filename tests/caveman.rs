@@ -108,9 +108,7 @@ async fn run_capture(
     );
 
     let step_backend_block = match step_caveman {
-        Some(v) => format!(
-            "\n[steps.greet.backend]\nparams = {{ caveman = \"{v}\" }}\n"
-        ),
+        Some(v) => format!("\n[steps.greet.backend]\nparams = {{ caveman = \"{v}\" }}\n"),
         None => String::new(),
     };
     write_single_step_workflow(&sd, &step_backend_block);
@@ -148,7 +146,7 @@ async fn global_caveman_applies_to_step() {
     let (prompt, argv) = run_capture(Some("lite"), None).await;
     assert!(prompt.contains("## Response Style"));
     assert!(prompt.contains("full sentences")); // lite-level distinguishing token
-    // `caveman` must never appear in argv.
+                                                // `caveman` must never appear in argv.
     assert!(
         !argv.iter().any(|a| a == "--caveman" || a == "caveman"),
         "caveman leaked into argv: {argv:?}"
@@ -248,13 +246,7 @@ fn validation_rejects_bogus_step() {
     let backend = common::write_script(tmp.path(), "noop.sh", "exit 0\n");
     let prompt_file = tmp.path().join("p");
     let argv_file = tmp.path().join("a");
-    write_capture_config(
-        &sd,
-        backend.to_str().unwrap(),
-        &prompt_file,
-        &argv_file,
-        "",
-    );
+    write_capture_config(&sd, backend.to_str().unwrap(), &prompt_file, &argv_file, "");
     write_single_step_workflow(
         &sd,
         "\n[steps.greet.backend]\nparams = { caveman = \"nonsense\" }\n",

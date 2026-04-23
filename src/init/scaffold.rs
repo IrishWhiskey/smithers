@@ -7,8 +7,7 @@ const CONFIG_TOML: &str = include_str!("../../assets/scaffold/config.toml");
 const GITIGNORE: &str = include_str!("../../assets/scaffold/.gitignore");
 
 const AGENT_DESIGNER: &str = include_str!("../../assets/scaffold/agents/designer.md");
-const AGENT_DESIGN_REVIEWER: &str =
-    include_str!("../../assets/scaffold/agents/design_reviewer.md");
+const AGENT_DESIGN_REVIEWER: &str = include_str!("../../assets/scaffold/agents/design_reviewer.md");
 const AGENT_DEVELOPER: &str = include_str!("../../assets/scaffold/agents/developer.md");
 const AGENT_DOCUMENTER: &str = include_str!("../../assets/scaffold/agents/documenter.md");
 const AGENT_CODE_REVIEWER: &str = include_str!("../../assets/scaffold/agents/code_reviewer.md");

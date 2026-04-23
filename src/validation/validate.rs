@@ -1199,10 +1199,7 @@ mod tests {
             "wenyan-ultra",
         ] {
             let mut config = valid_config();
-            config
-                .backend
-                .params
-                .insert("caveman".into(), level.into());
+            config.backend.params.insert("caveman".into(), level.into());
             let result = validate(&config, &wf, dir.path(), None);
             assert!(
                 !result
