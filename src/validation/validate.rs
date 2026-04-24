@@ -55,6 +55,7 @@ pub fn validate(
         }
     }
 
+    validate_overflow_cycles(workflow, &mut errors);
     validate_reachability(workflow, &mut warnings);
 
     if let Some(checkpoint) = resume {
@@ -280,6 +281,60 @@ fn validate_step_limit(
             step: step_name.to_string(),
             target: lim.overflow.clone(),
         });
+    }
+}
+
+/// Detect cycles in the `limit.overflow`-only graph.
+///
+/// The engine routes from a capped step to its `limit.overflow` target without
+/// executing a step and without incrementing `iteration`. If every node on a
+/// cycle has a `limit` and all caps are exhausted, the loop would bounce
+/// forever with no checkpoint and no respect for `workflow.max_iterations`.
+/// Reject such cycles statically.
+///
+/// Single-node self-loops (`a.limit.overflow = "a"`) are reported separately
+/// by [`validate_step_limit`] as `LimitOverflowSelfLoop` and skipped here.
+fn validate_overflow_cycles(workflow: &Workflow, errors: &mut Vec<ValidationError>) {
+    let mut globally_done: HashSet<String> = HashSet::new();
+    for start in workflow.steps.keys() {
+        if globally_done.contains(start) {
+            continue;
+        }
+        let mut path: Vec<String> = Vec::new();
+        let mut path_set: HashSet<String> = HashSet::new();
+        let mut cur = start.clone();
+        loop {
+            if globally_done.contains(&cur) {
+                break;
+            }
+            if path_set.contains(&cur) {
+                let start_idx = path.iter().position(|x| x == &cur).unwrap();
+                let mut cycle: Vec<String> = path[start_idx..].to_vec();
+                cycle.push(cur.clone());
+                if cycle.len() > 2 {
+                    errors.push(ValidationError::LimitOverflowCycle { cycle });
+                }
+                break;
+            }
+            path.push(cur.clone());
+            path_set.insert(cur.clone());
+            let limit = workflow.steps.get(&cur).and_then(|s| match s {
+                Step::Agent(a) => a.limit.as_ref(),
+                Step::Hook(h) => h.limit.as_ref(),
+            });
+            match limit {
+                Some(lim)
+                    if lim.overflow != LOOP_COMPLETE
+                        && workflow.steps.contains_key(&lim.overflow) =>
+                {
+                    cur = lim.overflow.clone();
+                }
+                _ => break,
+            }
+        }
+        for v in path {
+            globally_done.insert(v);
+        }
     }
 }
 
@@ -1469,6 +1524,252 @@ mod tests {
                     | ValidationError::LimitOverflowTargetNotFound { .. }
             )),
             "unexpected limit error: {:?}",
+            result.errors
+        );
+    }
+
+    /// Two-step overflow cycle (a.overflow=b, b.overflow=a) rejected.
+    #[test]
+    fn limit_overflow_two_step_cycle_rejected() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut t_a = HashMap::new();
+        t_a.insert("done".into(), "LOOP_COMPLETE".into());
+        t_a.insert("error".into(), "LOOP_COMPLETE".into());
+        let mut t_b = HashMap::new();
+        t_b.insert("done".into(), "LOOP_COMPLETE".into());
+        t_b.insert("error".into(), "LOOP_COMPLETE".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "a".into(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions: t_a,
+                limit: Some(StepLimit {
+                    max_passes: 1,
+                    overflow: "b".into(),
+                }),
+            }),
+        );
+        steps.insert(
+            "b".into(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions: t_b,
+                limit: Some(StepLimit {
+                    max_passes: 1,
+                    overflow: "a".into(),
+                }),
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "a".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        let cycles: Vec<_> = result
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                ValidationError::LimitOverflowCycle { cycle } => Some(cycle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cycles.len(),
+            1,
+            "expected exactly one cycle: {:?}",
+            result.errors
+        );
+        let c = &cycles[0];
+        assert_eq!(c.first(), c.last(), "cycle not closed: {c:?}");
+        assert!(c.contains(&"a".to_string()) && c.contains(&"b".to_string()));
+    }
+
+    /// Three-step overflow cycle (a -> b -> c -> a) rejected.
+    #[test]
+    fn limit_overflow_three_step_cycle_rejected() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mk = |overflow: &str| {
+            let mut t = HashMap::new();
+            t.insert("done".into(), "LOOP_COMPLETE".into());
+            t.insert("error".into(), "LOOP_COMPLETE".into());
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions: t,
+                limit: Some(StepLimit {
+                    max_passes: 1,
+                    overflow: overflow.into(),
+                }),
+            })
+        };
+
+        let mut steps = IndexMap::new();
+        steps.insert("a".into(), mk("b"));
+        steps.insert("b".into(), mk("c"));
+        steps.insert("c".into(), mk("a"));
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "a".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        let cycles: Vec<_> = result
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                ValidationError::LimitOverflowCycle { cycle } => Some(cycle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cycles.len(),
+            1,
+            "expected exactly one cycle: {:?}",
+            result.errors
+        );
+    }
+
+    /// Single-node self-loop reported only as `LimitOverflowSelfLoop`, not duplicated
+    /// as `LimitOverflowCycle`.
+    #[test]
+    fn limit_overflow_self_loop_not_double_reported_as_cycle() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: "code".into(),
+            }),
+            vec![],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(
+            !result
+                .errors
+                .iter()
+                .any(|e| matches!(e, ValidationError::LimitOverflowCycle { .. })),
+            "self-loop should not be reported as LimitOverflowCycle: {:?}",
+            result.errors
+        );
+    }
+
+    /// Tail into a cycle reports the cycle, not the tail.
+    #[test]
+    fn limit_overflow_tail_into_cycle_reports_cycle_once() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mk = |overflow: &str| {
+            let mut t = HashMap::new();
+            t.insert("done".into(), "LOOP_COMPLETE".into());
+            t.insert("error".into(), "LOOP_COMPLETE".into());
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions: t,
+                limit: Some(StepLimit {
+                    max_passes: 1,
+                    overflow: overflow.into(),
+                }),
+            })
+        };
+
+        // tail -> b -> c -> b
+        let mut steps = IndexMap::new();
+        steps.insert("tail".into(), mk("b"));
+        steps.insert("b".into(), mk("c"));
+        steps.insert("c".into(), mk("b"));
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "tail".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        let cycles: Vec<_> = result
+            .errors
+            .iter()
+            .filter_map(|e| match e {
+                ValidationError::LimitOverflowCycle { cycle } => Some(cycle),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            cycles.len(),
+            1,
+            "expected exactly one cycle: {:?}",
+            result.errors
+        );
+        let c = &cycles[0];
+        assert!(c.contains(&"b".to_string()) && c.contains(&"c".to_string()));
+        assert!(
+            !c.contains(&"tail".to_string()),
+            "tail should not appear in cycle: {c:?}"
+        );
+    }
+
+    /// Chain terminating at LOOP_COMPLETE is fine (no cycle).
+    #[test]
+    fn limit_overflow_chain_to_loop_complete_ok() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mk = |overflow: &str| {
+            let mut t = HashMap::new();
+            t.insert("done".into(), "LOOP_COMPLETE".into());
+            t.insert("error".into(), "LOOP_COMPLETE".into());
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions: t,
+                limit: Some(StepLimit {
+                    max_passes: 1,
+                    overflow: overflow.into(),
+                }),
+            })
+        };
+
+        let mut steps = IndexMap::new();
+        steps.insert("a".into(), mk("b"));
+        steps.insert("b".into(), mk(LOOP_COMPLETE));
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "a".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(
+            !result
+                .errors
+                .iter()
+                .any(|e| matches!(e, ValidationError::LimitOverflowCycle { .. })),
+            "LOOP_COMPLETE chain should not be a cycle: {:?}",
             result.errors
         );
     }

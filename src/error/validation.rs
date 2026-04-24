@@ -106,6 +106,9 @@ pub enum ValidationError {
         "step '{step}': limit.overflow target '{target}' is not a defined step or LOOP_COMPLETE"
     )]
     LimitOverflowTargetNotFound { step: String, target: String },
+
+    #[error("limit.overflow cycle detected: {}", cycle.join(" -> "))]
+    LimitOverflowCycle { cycle: Vec<String> },
 }
 
 /// Validation warnings collected during the pre-run validation phase.

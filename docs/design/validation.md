@@ -26,6 +26,7 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 18 | Per-step `limit.max_passes` is greater than zero | Error |
 | 19 | Per-step `limit.overflow` does not target the same step (would instantly re-overflow) | Error |
 | 20 | Per-step `limit.overflow` resolves to a defined step or `LOOP_COMPLETE` | Error |
+| 21 | No cycle exists in the `limit.overflow`-only graph (would hang the engine once all caps are hit) | Error |
 
 ## Implementation
 

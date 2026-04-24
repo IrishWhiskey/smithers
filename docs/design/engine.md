@@ -26,6 +26,7 @@ Semantics:
 - **`overflow = "LOOP_COMPLETE"`** is allowed and terminates the run with `Ok(())`.
 - **Persistence**: the counter rides on `checkpoint.pass_counts` (see `checkpoint.md`) so `--resume` picks up at the same count.
 - **Crash window**: a crash between step completion and checkpoint write loses one count. The cap is therefore a soft upper bound under crash-restart cycles; acceptable because the run overall is at-least-once.
+- **No overflow cycles**: because overflow routing does not consume iteration budget, a cycle in the `limit.overflow`-only graph (e.g. `a.overflow = "b"`, `b.overflow = "a"`) would hang the engine once all involved caps were hit. Pre-run validation rejects such cycles (check #21) so the engine never encounters one at runtime.
 
 ---
 

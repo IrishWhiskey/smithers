@@ -874,6 +874,67 @@ overflow = "ghost"
     )));
 }
 
+/// Multi-step overflow cycles are rejected by validation before the engine runs.
+/// Without this check the engine would bounce between capped steps forever,
+/// bypassing `workflow.max_iterations`.
+#[test]
+#[cfg(unix)]
+fn validation_rejects_overflow_cycle() {
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    let backend = common::write_script(
+        tmp.path(),
+        "mock-backend.sh",
+        "cat > /dev/null\necho PASS\n",
+    );
+    common::write_config(&sd, backend.to_str().unwrap(), 5);
+    common::write_agent(&sd, "coder", &[("PASS", "Done")]);
+
+    common::write_loop_toml(
+        &sd,
+        "overflow-cycle",
+        r#"name = "overflow-cycle"
+entry = "a"
+max_iterations = 10
+
+[steps.a]
+agent = "agents/coder.md"
+
+[steps.a.transitions]
+PASS = "LOOP_COMPLETE"
+
+[steps.a.limit]
+max_passes = 1
+overflow = "b"
+
+[steps.b]
+agent = "agents/coder.md"
+
+[steps.b.transitions]
+PASS = "LOOP_COMPLETE"
+
+[steps.b.limit]
+max_passes = 1
+overflow = "a"
+"#,
+    );
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/overflow-cycle.toml")).unwrap();
+
+    let vr = validate(&config, &workflow, &sd, None);
+    assert!(
+        vr.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::LimitOverflowCycle { cycle }
+                if cycle.contains(&"a".to_string()) && cycle.contains(&"b".to_string())
+        )),
+        "expected LimitOverflowCycle error, got: {:?}",
+        vr.errors
+    );
+}
+
 // ── Init ────────────────────────────────────────────────────────────
 
 /// `smithers init` scaffolds a valid project. Validation passes except
