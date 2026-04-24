@@ -6,6 +6,14 @@ max_iterations = 30
 [steps.reviewer]
 agent = "agents/code_reviewer.md"
 
+[steps.reviewer.backend]
+name = "codex"
+model = "gpt-5.5"
+
+[steps.reviewer.limit]
+max_passes = 3
+overflow = "LOOP_COMPLETE"
+
 [steps.reviewer.transitions]
 APPROVED = "LOOP_COMPLETE"
 NEEDS_FIXES = "developer"
