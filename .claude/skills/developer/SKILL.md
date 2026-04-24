@@ -14,7 +14,12 @@ The Developer Agent owns the full feature lifecycle: from requirements through d
     - **NEVER** create or enter a worktree. Do not use `EnterWorktree`, `git worktree add`, or `git checkout -b`.
     - **NEVER** commit or make changes to the `main` branch. If the current branch is `main`, **STOP IMMEDIATELY** and ask the user which branch to use.
 
-2.  **Workflow**:
+2.  **NEVER open a PR without explicit user approval**:
+    - **NEVER** run `gh pr create` (or any PR-opening command) on your own initiative. Opening a PR is a user-visible, shared-state action and is effectively irreversible — GitHub does not allow true deletion of PRs.
+    - Implementation, commits, and pushes all complete *without* opening a PR. After the final commit, **STOP** and report that the branch is ready for review.
+    - Only run `gh pr create` after the user explicitly asks for it (e.g. "open the PR", "ship it", "create a pull request"). Ambiguous phrasing is not approval — ask first.
+
+3.  **Workflow**:
     - Follow TDD as defined in `AGENTS.md` (>= 80% coverage).
     - Run `cargo clippy && cargo fmt --check && cargo test` to verify before committing.
 
@@ -65,6 +70,9 @@ The Developer Agent owns the full feature lifecycle: from requirements through d
 
 ### 7. Completion
 
-- Create a PR using `gh pr create`.
-- **Title**: Must follow Conventional Commits (e.g., `feat(scope): description`).
-- **Body**: High-level summary of changes (3-8 sentences).
+- **STOP after committing.** Do not push or open a PR on your own.
+- Report to the user: branch name, commit summaries, test status. State the branch is ready for review.
+- Wait for explicit user instruction before running `git push` or `gh pr create`.
+- When the user does approve a PR:
+  - **Title**: Must follow Conventional Commits (e.g., `feat(scope): description`).
+  - **Body**: High-level summary of changes (3-8 sentences).
