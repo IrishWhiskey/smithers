@@ -6,5 +6,5 @@ mod types;
 pub const LOOP_COMPLETE: &str = "LOOP_COMPLETE";
 
 pub use load::load_workflow;
-pub use step::{AgentStep, BackendStepConfig, BackendStepOverride, HookStep, Step};
+pub use step::{AgentStep, BackendStepConfig, BackendStepOverride, HookStep, Step, StepLimit};
 pub use types::Workflow;

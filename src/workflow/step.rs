@@ -11,6 +11,18 @@ pub enum Step {
     Hook(HookStep),
 }
 
+/// Per-step upper bound on dispatches, with an overflow route.
+///
+/// Both fields are required when the `[steps.x.limit]` block appears. Serde's
+/// `deny_unknown_fields` + required fields enforce pairing without additional
+/// validation logic.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct StepLimit {
+    pub max_passes: u32,
+    pub overflow: String,
+}
+
 #[derive(Deserialize, Debug)]
 #[serde(deny_unknown_fields)]
 pub struct AgentStep {
@@ -22,6 +34,8 @@ pub struct AgentStep {
     /// Using HashMap is intentional — unlike HookStep which uses IndexMap for
     /// positional exit-code-to-signal mapping.
     pub transitions: HashMap<String, String>,
+    #[serde(default)]
+    pub limit: Option<StepLimit>,
 }
 
 /// Per-step backend configuration.
@@ -101,4 +115,107 @@ pub struct HookStep {
     /// Hook transitions use IndexMap because the mapping is positional:
     /// exit code 0 → first key, non-zero → second key. Insertion order matters.
     pub transitions: IndexMap<String, String>,
+    #[serde(default)]
+    pub limit: Option<StepLimit>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn step_limit_full_block_parses() {
+        let toml = r#"
+agent = "agents/reviewer.md"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+
+[limit]
+max_passes = 3
+overflow = "escalate"
+"#;
+        let step: AgentStep = toml::from_str(toml).unwrap();
+        let lim = step.limit.expect("limit parsed");
+        assert_eq!(lim.max_passes, 3);
+        assert_eq!(lim.overflow, "escalate");
+    }
+
+    #[test]
+    fn step_limit_missing_max_passes_errors() {
+        let toml = r#"
+agent = "agents/reviewer.md"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+
+[limit]
+overflow = "escalate"
+"#;
+        let err = toml::from_str::<AgentStep>(toml).unwrap_err();
+        assert!(err.to_string().contains("max_passes"), "got: {err}");
+    }
+
+    #[test]
+    fn step_limit_missing_overflow_errors() {
+        let toml = r#"
+agent = "agents/reviewer.md"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+
+[limit]
+max_passes = 3
+"#;
+        let err = toml::from_str::<AgentStep>(toml).unwrap_err();
+        assert!(err.to_string().contains("overflow"), "got: {err}");
+    }
+
+    #[test]
+    fn step_limit_unknown_field_rejected() {
+        let toml = r#"
+agent = "agents/reviewer.md"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+
+[limit]
+max_passes = 3
+overflow = "escalate"
+bogus = "nope"
+"#;
+        let err = toml::from_str::<AgentStep>(toml).unwrap_err();
+        assert!(err.to_string().contains("bogus"), "got: {err}");
+    }
+
+    #[test]
+    fn step_without_limit_parses_as_none() {
+        let toml = r#"
+agent = "agents/reviewer.md"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+"#;
+        let step: AgentStep = toml::from_str(toml).unwrap();
+        assert!(step.limit.is_none());
+    }
+
+    #[test]
+    fn hook_step_accepts_limit() {
+        let toml = r#"
+hook = "hooks/check.sh"
+
+[transitions]
+PASS = "LOOP_COMPLETE"
+FAIL = "code"
+
+[limit]
+max_passes = 2
+overflow = "abort"
+"#;
+        let step: HookStep = toml::from_str(toml).unwrap();
+        let lim = step.limit.expect("limit parsed");
+        assert_eq!(lim.max_passes, 2);
+        assert_eq!(lim.overflow, "abort");
+    }
 }

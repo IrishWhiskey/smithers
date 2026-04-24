@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use indexmap::IndexMap;
 use tokio::process::Command;
 
 use crate::agent::{load_agent, Agent};
@@ -11,7 +12,7 @@ use crate::backend::{create_backend, resolve_format, Backend, InvokeParams};
 use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
 use crate::error::{SmithersError, ValidationError, ValidationResult};
-use crate::workflow::{AgentStep, Step, Workflow, LOOP_COMPLETE};
+use crate::workflow::{AgentStep, Step, StepLimit, Workflow, LOOP_COMPLETE};
 
 use super::caveman::CavemanLevel;
 use super::hook_signal::signal_from_exit_status;
@@ -165,28 +166,34 @@ async fn run_loop(
     let feature_dir = smithers_dir.join("features").join(feature);
     std::fs::create_dir_all(&feature_dir)?;
 
-    // Resolve starting step and iteration.
-    let (mut current_step_name, mut iteration, initial_incoming_signal) = match checkpoint {
-        Some(cp) => {
-            let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
-                SmithersError::CheckpointStale {
-                    step: cp.current_step.clone(),
+    // Resolve starting step, iteration, and pass counts.
+    let (mut current_step_name, mut iteration, initial_incoming_signal, mut pass_counts) =
+        match checkpoint {
+            Some(cp) => {
+                let step = workflow.steps.get(&cp.current_step).ok_or_else(|| {
+                    SmithersError::CheckpointStale {
+                        step: cp.current_step.clone(),
+                    }
+                })?;
+                let next = match step {
+                    Step::Agent(a) => a.transitions.get(&cp.last_signal),
+                    Step::Hook(h) => h.transitions.get(&cp.last_signal),
                 }
-            })?;
-            let next = match step {
-                Step::Agent(a) => a.transitions.get(&cp.last_signal),
-                Step::Hook(h) => h.transitions.get(&cp.last_signal),
+                .ok_or_else(|| SmithersError::CheckpointStale {
+                    step: cp.current_step.clone(),
+                })?;
+                if next == LOOP_COMPLETE {
+                    return Ok(());
+                }
+                (
+                    next.clone(),
+                    cp.iteration,
+                    Some(cp.last_signal.clone()),
+                    cp.pass_counts,
+                )
             }
-            .ok_or_else(|| SmithersError::CheckpointStale {
-                step: cp.current_step.clone(),
-            })?;
-            if next == LOOP_COMPLETE {
-                return Ok(());
-            }
-            (next.clone(), cp.iteration, Some(cp.last_signal.clone()))
-        }
-        None => (workflow.entry.clone(), 0, None),
-    };
+            None => (workflow.entry.clone(), 0, None, IndexMap::new()),
+        };
 
     // Track the signal that triggers the next step so the prompt can
     // include it as machine-generated context.
@@ -194,13 +201,35 @@ async fn run_loop(
 
     // Main loop.
     while iteration < workflow.max_iterations {
-        iteration += 1;
-
         let step = workflow.steps.get(&current_step_name).ok_or_else(|| {
             SmithersError::CheckpointStale {
                 step: current_step_name.clone(),
             }
         })?;
+
+        // Pre-dispatch overflow check. If the per-step limit would be exceeded
+        // by entering this step again, divert without executing or consuming
+        // an iteration slot.
+        let limit: Option<&StepLimit> = match step {
+            Step::Agent(a) => a.limit.as_ref(),
+            Step::Hook(h) => h.limit.as_ref(),
+        };
+        if let Some(lim) = limit {
+            let count = pass_counts.get(&current_step_name).copied().unwrap_or(0);
+            if count >= lim.max_passes {
+                eprintln!(
+                    "  step '{current_step_name}' reached max_passes={} -> {}",
+                    lim.max_passes, lim.overflow
+                );
+                if lim.overflow == LOOP_COMPLETE {
+                    return Ok(());
+                }
+                current_step_name = lim.overflow.clone();
+                continue;
+            }
+        }
+
+        iteration += 1;
 
         let step_type = match step {
             Step::Agent(_) => "agent",
@@ -261,6 +290,8 @@ async fn run_loop(
             }
         };
 
+        *pass_counts.entry(current_step_name.clone()).or_insert(0) += 1;
+
         write_checkpoint(
             &feature_dir,
             &Checkpoint {
@@ -269,6 +300,7 @@ async fn run_loop(
                 last_signal: signal.clone(),
                 iteration,
                 prompt: prompt.to_string(),
+                pass_counts: pass_counts.clone(),
             },
         )?;
         incoming_signal = Some(signal.clone());
@@ -468,6 +500,7 @@ mod tests {
             backend: None,
             max_retries: None,
             transitions: t,
+            limit: None,
         })
     }
 
@@ -479,6 +512,7 @@ mod tests {
         Step::Hook(HookStep {
             hook: PathBuf::from(hook_path),
             transitions: t,
+            limit: None,
         })
     }
 
@@ -904,6 +938,7 @@ mod tests {
                 last_signal: "PASS".to_string(),
                 iteration: 1,
                 prompt: "Fix the bug".to_string(),
+                pass_counts: Default::default(),
             },
         )
         .unwrap();
@@ -1031,6 +1066,7 @@ mod tests {
                 })),
                 max_retries: None,
                 transitions: t,
+                limit: None,
             }),
         );
         let workflow = Workflow {
@@ -1097,6 +1133,7 @@ mod tests {
                 })),
                 max_retries: None,
                 transitions: t,
+                limit: None,
             }),
         );
         let workflow = Workflow {

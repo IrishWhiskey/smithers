@@ -27,6 +27,7 @@ mod tests {
             last_signal: "pass".into(),
             iteration: 7,
             prompt: "Add OAuth login".into(),
+            pass_counts: Default::default(),
         }
     }
 

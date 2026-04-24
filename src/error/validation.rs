@@ -94,6 +94,18 @@ pub enum ValidationError {
     // Typed `caveman` field on `[backend]` / `[steps.x.backend]`.
     #[error("invalid caveman level '{value}'{location}: valid values are lite, full, ultra, wenyan-lite, wenyan-full, wenyan-ultra, off")]
     InvalidCavemanLevel { location: String, value: String },
+
+    // `[steps.x.limit]` block checks.
+    #[error("step '{step}': limit.max_passes must be > 0")]
+    LimitMaxPassesZero { step: String },
+
+    #[error("step '{step}': limit.overflow cannot target the same step")]
+    LimitOverflowSelfLoop { step: String },
+
+    #[error(
+        "step '{step}': limit.overflow target '{target}' is not a defined step or LOOP_COMPLETE"
+    )]
+    LimitOverflowTargetNotFound { step: String, target: String },
 }
 
 /// Validation warnings collected during the pre-run validation phase.

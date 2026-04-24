@@ -327,6 +327,7 @@ FAIL = "step_b"
             last_signal: "PASS".to_string(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
+            pass_counts: Default::default(),
         },
     )
     .unwrap();
@@ -412,6 +413,7 @@ PASS = "LOOP_COMPLETE"
             last_signal: "PASS".to_string(),
             iteration: 1,
             prompt: "Fix the bug".to_string(),
+            pass_counts: Default::default(),
         },
     )
     .unwrap();
@@ -642,6 +644,233 @@ PASS = "LOOP_COMPLETE"
     assert!(vr.errors.iter().any(|e| matches!(
         e,
         ValidationError::BackendOverrideNotDefined { backend, .. } if backend == "nonexistent"
+    )));
+}
+
+// ── Per-Step Max Passes ─────────────────────────────────────────────
+
+/// `max_passes` limit diverts to `overflow` after the cap is reached.
+/// `code` self-loops via PASS; after 2 runs, the 3rd entry routes to
+/// `escalate`, which completes the run.
+#[tokio::test]
+#[cfg(unix)]
+async fn step_limit_overflow_diverts_to_named_step() {
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    let backend = common::write_script(
+        tmp.path(),
+        "mock-backend.sh",
+        "cat > /dev/null\necho PASS\n",
+    );
+    common::write_config(&sd, backend.to_str().unwrap(), 5);
+    common::write_agent(&sd, "coder", &[("PASS", "Done")]);
+    common::write_agent(&sd, "escalator", &[("PASS", "Escalated")]);
+
+    common::write_loop_toml(
+        &sd,
+        "cap-loop",
+        r#"name = "cap-loop"
+entry = "code"
+max_iterations = 10
+
+[steps.code]
+agent = "agents/coder.md"
+
+[steps.code.transitions]
+PASS = "code"
+
+[steps.code.limit]
+max_passes = 2
+overflow = "escalate"
+
+[steps.escalate]
+agent = "agents/escalator.md"
+
+[steps.escalate.transitions]
+PASS = "LOOP_COMPLETE"
+"#,
+    );
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/cap-loop.toml")).unwrap();
+
+    let vr = validate(&config, &workflow, &sd, None);
+    assert!(!vr.has_errors(), "unexpected validation errors: {vr}");
+
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+
+    let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
+    // 2 code runs + 1 escalate run = iteration 3.
+    assert_eq!(cp.iteration, 3);
+    assert_eq!(cp.current_step, "escalate");
+    assert_eq!(cp.last_signal, "PASS");
+    assert_eq!(cp.pass_counts.get("code").copied(), Some(2));
+    assert_eq!(cp.pass_counts.get("escalate").copied(), Some(1));
+}
+
+/// `overflow = "LOOP_COMPLETE"` terminates the run cleanly once the cap is hit.
+#[tokio::test]
+#[cfg(unix)]
+async fn step_limit_overflow_to_loop_complete_terminates() {
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    let backend = common::write_script(
+        tmp.path(),
+        "mock-backend.sh",
+        "cat > /dev/null\necho PASS\n",
+    );
+    common::write_config(&sd, backend.to_str().unwrap(), 5);
+    common::write_agent(&sd, "coder", &[("PASS", "Done")]);
+
+    common::write_loop_toml(
+        &sd,
+        "cap-loop",
+        r#"name = "cap-loop"
+entry = "code"
+max_iterations = 10
+
+[steps.code]
+agent = "agents/coder.md"
+
+[steps.code.transitions]
+PASS = "code"
+
+[steps.code.limit]
+max_passes = 1
+overflow = "LOOP_COMPLETE"
+"#,
+    );
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/cap-loop.toml")).unwrap();
+
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", None).await;
+    assert!(result.is_ok(), "expected Ok, got: {result:?}");
+
+    let cp = read_checkpoint(&sd.join("features/feat")).unwrap();
+    assert_eq!(cp.iteration, 1);
+    assert_eq!(cp.pass_counts.get("code").copied(), Some(1));
+}
+
+/// Counter persists across `--resume`: a checkpoint pre-loaded with the cap
+/// already met diverts on the very next entry without executing the step.
+#[tokio::test]
+#[cfg(unix)]
+async fn step_limit_counter_persists_across_resume() {
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    let backend = common::write_script(
+        tmp.path(),
+        "mock-backend.sh",
+        "cat > /dev/null\necho PASS\n",
+    );
+    common::write_config(&sd, backend.to_str().unwrap(), 5);
+    common::write_agent(&sd, "coder", &[("PASS", "Done")]);
+    common::write_agent(&sd, "escalator", &[("PASS", "Escalated")]);
+
+    common::write_loop_toml(
+        &sd,
+        "cap-loop",
+        r#"name = "cap-loop"
+entry = "code"
+max_iterations = 10
+
+[steps.code]
+agent = "agents/coder.md"
+
+[steps.code.transitions]
+PASS = "code"
+
+[steps.code.limit]
+max_passes = 3
+overflow = "escalate"
+
+[steps.escalate]
+agent = "agents/escalator.md"
+
+[steps.escalate.transitions]
+PASS = "LOOP_COMPLETE"
+"#,
+    );
+
+    // Seed a checkpoint where `code` already hit the cap.
+    let feature_dir = sd.join("features/feat");
+    fs::create_dir_all(&feature_dir).unwrap();
+    let mut pass_counts = indexmap::IndexMap::new();
+    pass_counts.insert("code".to_string(), 3u32);
+    write_checkpoint(
+        &feature_dir,
+        &Checkpoint {
+            loop_name: "cap-loop".to_string(),
+            current_step: "code".to_string(),
+            last_signal: "PASS".to_string(),
+            iteration: 3,
+            prompt: "Fix the bug".to_string(),
+            pass_counts,
+        },
+    )
+    .unwrap();
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/cap-loop.toml")).unwrap();
+
+    let cp = read_checkpoint(&feature_dir).unwrap();
+    let result = engine::run(&workflow, &config, &sd, "feat", "Fix the bug", Some(cp)).await;
+    assert!(result.is_ok(), "expected Ok on resume, got: {result:?}");
+
+    let cp = read_checkpoint(&feature_dir).unwrap();
+    // `code` did not run again; `escalate` ran once.
+    assert_eq!(cp.current_step, "escalate");
+    assert_eq!(cp.pass_counts.get("code").copied(), Some(3));
+    assert_eq!(cp.pass_counts.get("escalate").copied(), Some(1));
+}
+
+/// Invalid `[steps.x.limit]` values are caught by validation before the run.
+#[test]
+#[cfg(unix)]
+fn validation_rejects_bad_step_limit() {
+    let tmp = tempdir().unwrap();
+    let sd = common::create_smithers_dir(tmp.path());
+
+    let backend = common::write_script(
+        tmp.path(),
+        "mock-backend.sh",
+        "cat > /dev/null\necho PASS\n",
+    );
+    common::write_config(&sd, backend.to_str().unwrap(), 5);
+    common::write_agent(&sd, "coder", &[("PASS", "Done")]);
+
+    common::write_loop_toml(
+        &sd,
+        "bad-limit",
+        r#"name = "bad-limit"
+entry = "code"
+max_iterations = 10
+
+[steps.code]
+agent = "agents/coder.md"
+
+[steps.code.transitions]
+PASS = "LOOP_COMPLETE"
+
+[steps.code.limit]
+max_passes = 3
+overflow = "ghost"
+"#,
+    );
+
+    let config = load_config(&sd).unwrap();
+    let workflow = load_workflow(&sd.join("loops/bad-limit.toml")).unwrap();
+
+    let vr = validate(&config, &workflow, &sd, None);
+    assert!(vr.errors.iter().any(|e| matches!(
+        e,
+        ValidationError::LimitOverflowTargetNotFound { step, target }
+            if step == "code" && target == "ghost"
     )));
 }
 

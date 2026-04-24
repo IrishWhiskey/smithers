@@ -72,12 +72,54 @@ prompt = "Add OAuth login"
             last_signal: "clean".into(),
             iteration: 3,
             prompt: "Fix the login bug".into(),
+            pass_counts: Default::default(),
         };
 
         write_checkpoint(dir.path(), &original).unwrap();
         let restored = read_checkpoint(dir.path()).unwrap();
 
         assert_eq!(original, restored);
+    }
+
+    #[test]
+    fn pre_feature_checkpoint_loads_with_empty_pass_counts() {
+        let dir = tempdir().unwrap();
+        // Checkpoint written before `pass_counts` existed: no such field.
+        fs::write(
+            dir.path().join("checkpoint.toml"),
+            r#"
+loop = "tdd"
+current_step = "review"
+last_signal = "PASS"
+iteration = 4
+prompt = "Fix the bug"
+"#,
+        )
+        .unwrap();
+
+        let cp = read_checkpoint(dir.path()).unwrap();
+        assert!(cp.pass_counts.is_empty());
+    }
+
+    #[test]
+    fn pass_counts_round_trip() {
+        let dir = tempdir().unwrap();
+        let mut counts = indexmap::IndexMap::new();
+        counts.insert("review".to_string(), 2u32);
+        counts.insert("escalate".to_string(), 1u32);
+        let original = Checkpoint {
+            loop_name: "tdd".into(),
+            current_step: "review".into(),
+            last_signal: "FAIL".into(),
+            iteration: 5,
+            prompt: "Fix the bug".into(),
+            pass_counts: counts,
+        };
+        write_checkpoint(dir.path(), &original).unwrap();
+        let restored = read_checkpoint(dir.path()).unwrap();
+        assert_eq!(original, restored);
+        assert_eq!(restored.pass_counts["review"], 2);
+        assert_eq!(restored.pass_counts["escalate"], 1);
     }
 
     #[test]

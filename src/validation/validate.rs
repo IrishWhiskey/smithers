@@ -7,7 +7,7 @@ use crate::checkpoint::Checkpoint;
 use crate::config::Config;
 use crate::engine::CavemanLevel;
 use crate::error::{ValidationError, ValidationResult, ValidationWarning};
-use crate::workflow::{Step, Workflow, LOOP_COMPLETE};
+use crate::workflow::{Step, StepLimit, Workflow, LOOP_COMPLETE};
 
 /// Run all pre-run validation checks against a parsed config and workflow.
 ///
@@ -215,6 +215,8 @@ fn validate_agent_step(
             });
         }
     }
+
+    validate_step_limit(step_name, agent_step.limit.as_ref(), workflow, errors);
 }
 
 /// Checks 5, 8, 12: hook script, transitions, targets.
@@ -249,6 +251,35 @@ fn validate_hook_step(
                 target: target.clone(),
             });
         }
+    }
+
+    validate_step_limit(step_name, hook_step.limit.as_ref(), workflow, errors);
+}
+
+/// Checks on `[steps.x.limit]`: max_passes > 0, overflow not self-loop, overflow
+/// target is a defined step or `LOOP_COMPLETE`.
+fn validate_step_limit(
+    step_name: &str,
+    limit: Option<&StepLimit>,
+    workflow: &Workflow,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(lim) = limit else { return };
+    if lim.max_passes == 0 {
+        errors.push(ValidationError::LimitMaxPassesZero {
+            step: step_name.to_string(),
+        });
+    }
+    if lim.overflow == step_name {
+        errors.push(ValidationError::LimitOverflowSelfLoop {
+            step: step_name.to_string(),
+        });
+    }
+    if lim.overflow != LOOP_COMPLETE && !workflow.steps.contains_key(&lim.overflow) {
+        errors.push(ValidationError::LimitOverflowTargetNotFound {
+            step: step_name.to_string(),
+            target: lim.overflow.clone(),
+        });
     }
 }
 
@@ -324,6 +355,15 @@ fn reachable_steps(workflow: &Workflow) -> HashSet<String> {
                 Step::Agent(a) => a.transitions.values().for_each(&mut enqueue),
                 Step::Hook(h) => h.transitions.values().for_each(&mut enqueue),
             }
+            // Overflow targets are also reachable — a step exclusively reached
+            // via another step's overflow must not be flagged unreachable.
+            let limit = match step {
+                Step::Agent(a) => a.limit.as_ref(),
+                Step::Hook(h) => h.limit.as_ref(),
+            };
+            if let Some(lim) = limit {
+                enqueue(&lim.overflow);
+            }
         }
     }
 
@@ -377,7 +417,8 @@ mod tests {
     use crate::config::{BackendConfig, Config, CustomBackendDef};
     use crate::error::{ValidationError, ValidationWarning};
     use crate::workflow::{
-        AgentStep, BackendStepConfig, BackendStepOverride, HookStep, Step, Workflow,
+        AgentStep, BackendStepConfig, BackendStepOverride, HookStep, Step, StepLimit, Workflow,
+        LOOP_COMPLETE,
     };
 
     use super::validate;
@@ -444,6 +485,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -538,6 +580,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
         let wf = Workflow {
@@ -577,6 +620,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
         steps.insert(
@@ -584,6 +628,7 @@ mod tests {
             Step::Hook(HookStep {
                 hook: PathBuf::from("missing_hook.sh"),
                 transitions: hook_transitions,
+                limit: None,
             }),
         );
 
@@ -630,6 +675,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
         steps.insert(
@@ -637,6 +683,7 @@ mod tests {
             Step::Hook(HookStep {
                 hook: PathBuf::from(hook_name),
                 transitions: hook_transitions,
+                limit: None,
             }),
         );
 
@@ -674,6 +721,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -713,6 +761,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -750,6 +799,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -814,6 +864,7 @@ mod tests {
                 backend: Some(BackendStepConfig::Name("missing_backend".into())),
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -874,6 +925,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
         steps.insert(
@@ -881,6 +933,7 @@ mod tests {
             Step::Hook(HookStep {
                 hook: PathBuf::from(&hook_file),
                 transitions: hook_transitions,
+                limit: None,
             }),
         );
 
@@ -918,6 +971,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions: transitions.clone(),
+                limit: None,
             }),
         );
         steps.insert(
@@ -927,6 +981,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -962,6 +1017,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions: transitions.clone(),
+                limit: None,
             }),
         );
         // "orphan" is never targeted by any transition
@@ -972,6 +1028,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -1004,6 +1061,7 @@ mod tests {
             last_signal: "done".into(),
             iteration: 1,
             prompt: "Fix the bug".into(),
+            pass_counts: Default::default(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));
@@ -1026,6 +1084,7 @@ mod tests {
             last_signal: "done".into(),
             iteration: 1,
             prompt: "Fix the bug".into(),
+            pass_counts: Default::default(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));
@@ -1047,6 +1106,7 @@ mod tests {
             last_signal: "done".into(),
             iteration: 1,
             prompt: "Fix the bug".into(),
+            pass_counts: Default::default(),
         };
 
         let result = validate(&valid_config(), &wf, dir.path(), Some(&checkpoint));
@@ -1116,6 +1176,7 @@ mod tests {
                 })),
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -1156,6 +1217,7 @@ mod tests {
                 })),
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -1227,6 +1289,7 @@ mod tests {
                 backend: None,
                 max_retries: None,
                 transitions,
+                limit: None,
             }),
         );
 
@@ -1248,5 +1311,188 @@ mod tests {
             e,
             ValidationError::AgentFileNotFound { path, .. } if path == "missing.md"
         )));
+    }
+
+    // ── [steps.x.limit] validation ──────────────────────────────────
+
+    /// Build a one-agent-step workflow whose single step is `code` and has
+    /// `transitions` wired to `targets` (target step name → added as a
+    /// no-transitions placeholder step).
+    fn workflow_with_limit(
+        dir: &std::path::Path,
+        limit: Option<StepLimit>,
+        extra_steps: Vec<&str>,
+    ) -> Workflow {
+        let agent_file = write_agent_file(dir);
+
+        let mut transitions = HashMap::new();
+        transitions.insert("done".into(), "LOOP_COMPLETE".into());
+        transitions.insert("error".into(), "LOOP_COMPLETE".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "code".into(),
+            Step::Agent(AgentStep {
+                agent: PathBuf::from(&agent_file),
+                backend: None,
+                max_retries: None,
+                transitions,
+                limit,
+            }),
+        );
+
+        for name in extra_steps {
+            let mut t = HashMap::new();
+            t.insert("done".into(), "LOOP_COMPLETE".into());
+            t.insert("error".into(), "LOOP_COMPLETE".into());
+            steps.insert(
+                name.into(),
+                Step::Agent(AgentStep {
+                    agent: PathBuf::from(&agent_file),
+                    backend: None,
+                    max_retries: None,
+                    transitions: t,
+                    limit: None,
+                }),
+            );
+        }
+
+        Workflow {
+            name: "test-loop".into(),
+            entry: "code".into(),
+            max_iterations: 10,
+            steps,
+        }
+    }
+
+    #[test]
+    fn limit_max_passes_zero_rejected() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 0,
+                overflow: "escalate".into(),
+            }),
+            vec!["escalate"],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::LimitMaxPassesZero { step } if step == "code"
+        )));
+    }
+
+    #[test]
+    fn limit_overflow_self_loop_rejected() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: "code".into(),
+            }),
+            vec![],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::LimitOverflowSelfLoop { step } if step == "code"
+        )));
+    }
+
+    #[test]
+    fn limit_overflow_target_not_found_rejected() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: "ghost".into(),
+            }),
+            vec![],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::LimitOverflowTargetNotFound { step, target }
+                if step == "code" && target == "ghost"
+        )));
+    }
+
+    #[test]
+    fn limit_overflow_loop_complete_accepted() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: LOOP_COMPLETE.into(),
+            }),
+            vec![],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(
+            !result.errors.iter().any(|e| matches!(
+                e,
+                ValidationError::LimitMaxPassesZero { .. }
+                    | ValidationError::LimitOverflowSelfLoop { .. }
+                    | ValidationError::LimitOverflowTargetNotFound { .. }
+            )),
+            "unexpected limit error: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn limit_valid_case_no_errors() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: "escalate".into(),
+            }),
+            vec!["escalate"],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(
+            !result.errors.iter().any(|e| matches!(
+                e,
+                ValidationError::LimitMaxPassesZero { .. }
+                    | ValidationError::LimitOverflowSelfLoop { .. }
+                    | ValidationError::LimitOverflowTargetNotFound { .. }
+            )),
+            "unexpected limit error: {:?}",
+            result.errors
+        );
+    }
+
+    #[test]
+    fn overflow_only_reachable_step_not_flagged_unreachable() {
+        let dir = TempDir::new().unwrap();
+        let wf = workflow_with_limit(
+            dir.path(),
+            Some(StepLimit {
+                max_passes: 3,
+                overflow: "escalate".into(),
+            }),
+            vec!["escalate"],
+        );
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|w| matches!(w, ValidationWarning::UnreachableStep(n) if n == "escalate")),
+            "escalate unexpectedly flagged unreachable: {:?}",
+            result.warnings
+        );
     }
 }
