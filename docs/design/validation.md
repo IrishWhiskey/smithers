@@ -23,6 +23,9 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 15 | On `--resume`: checkpoint file exists for the given feature | Error |
 | 16 | On `--resume`: checkpoint's `loop_name` matches `--loop` argument (if provided) | Error |
 | 17 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
+| 18 | Per-step `limit.max_passes` is greater than zero | Error |
+| 19 | Per-step `limit.overflow` does not target the same step (would instantly re-overflow) | Error |
+| 20 | Per-step `limit.overflow` resolves to a defined step or `LOOP_COMPLETE` | Error |
 
 ## Implementation
 
@@ -39,4 +42,4 @@ Errors are fatal — `smithers run` exits non-zero. Warnings are printed but exe
 
 ## Graph Reachability (Check #15)
 
-Build an adjacency set from all transitions. Walk from `entry`, collecting visited steps. Any step not visited is unreachable. This is a simple BFS/DFS — no need for a graph library.
+Build an adjacency set from all transitions **and `limit.overflow` targets**. Walk from `entry`, collecting visited steps. Any step not visited is unreachable. This is a simple BFS/DFS — no need for a graph library. Overflow targets are enqueued alongside transition targets so a step reachable only via another step's overflow is not falsely flagged.

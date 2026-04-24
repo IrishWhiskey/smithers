@@ -8,6 +8,27 @@ The PRD describes `LOOP_COMPLETE` as a magic string that agents emit directly in
 
 ---
 
+## Per-Step Max Passes
+
+The optional `[steps.x.limit]` block caps how many times a step may complete before execution diverts to a predefined alternate step. This is a **step-level** counterpart to the loop-wide `workflow.max_iterations` — the difference is that hitting `max_passes` routes to a named fallback instead of failing the run.
+
+```toml
+[steps.review.limit]
+max_passes = 3
+overflow = "escalate"
+```
+
+Semantics:
+
+- **Counter** = checkpoint-committed completions of the step (lifetime of the feature). Not "consecutive" entries and not reset on transitions.
+- **Pre-dispatch check**: before executing the current step, the engine compares `pass_counts[step]` against `limit.max_passes`. If `>=`, it diverts to `limit.overflow` **without executing the step** and without consuming an iteration slot — overflow is routing, not work.
+- **Overflow entries count toward the target's own counter**. The rule is uniform: every completed dispatch of a step increments its counter, regardless of how the step was reached.
+- **`overflow = "LOOP_COMPLETE"`** is allowed and terminates the run with `Ok(())`.
+- **Persistence**: the counter rides on `checkpoint.pass_counts` (see `checkpoint.md`) so `--resume` picks up at the same count.
+- **Crash window**: a crash between step completion and checkpoint write loses one count. The cap is therefore a soft upper bound under crash-restart cycles; acceptable because the run overall is at-least-once.
+
+---
+
 ## Execution Algorithm
 
 ```
@@ -29,6 +50,13 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
         iteration = 0
 
     while iteration < workflow.max_iterations:
+        // Pre-dispatch overflow check — divert without executing.
+        if step.limit and pass_counts[step.name] >= step.limit.max_passes:
+            if step.limit.overflow == "LOOP_COMPLETE":
+                return Ok(())
+            step = workflow.steps[step.limit.overflow]
+            continue  // routing does not consume iteration budget
+
         iteration += 1
 
         match step.type:
@@ -39,7 +67,8 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                     result = run_agent_step(step, agents, backend_pool)
                     match result:
                         Ok(sig) =>
-                            write_checkpoint(feature, workflow, step, sig, iteration)
+                            pass_counts[step.name] += 1
+                            write_checkpoint(feature, workflow, step, sig, iteration, pass_counts)
                             break
                         Err(InvalidSignal) if retries < max_retries =>
                             retries += 1

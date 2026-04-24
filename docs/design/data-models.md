@@ -114,6 +114,14 @@ struct AgentStep {
     backend: Option<BackendStepConfig>,
     max_retries: Option<u32>,
     transitions: HashMap<String, String>,
+    limit: Option<StepLimit>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepLimit {
+    max_passes: u32,
+    overflow: String,
 }
 
 #[derive(Deserialize)]
@@ -134,6 +142,7 @@ struct BackendStepOverride {
 struct HookStep {
     hook: PathBuf,
     transitions: IndexMap<String, String>,
+    limit: Option<StepLimit>,
 }
 ```
 
@@ -164,6 +173,18 @@ Resolution order for params: step.backend.params merged on top of config.backend
 
 `max_retries` is `Option<u32>` on the step — when omitted in the loop TOML, the engine falls back to `Config.max_retries` (which itself defaults to 5). This allows a global default in `config.toml` with per-step overrides in the loop TOML.
 
+### Per-Step Limit
+
+The optional `[steps.x.limit]` block caps how many times a step may complete. Both fields are required when the block is present (serde's `deny_unknown_fields` + required fields do the pairing, so no coupled-field validation is needed).
+
+```toml
+[steps.review.limit]
+max_passes = 3
+overflow = "escalate"       # or "LOOP_COMPLETE"
+```
+
+Semantics are documented in `engine.md` (pre-dispatch check, no iteration consumption, uniform increment rule). Counters persist across `--resume` via `checkpoint.pass_counts` (see below).
+
 The `Step` enum uses `#[serde(untagged)]` — serde distinguishes the variants by the presence of the `agent` or `hook` key. `HookStep.transitions` uses `IndexMap` because exit-code-to-signal mapping depends on declaration order.
 
 Agent and hook paths in step definitions (e.g., `agent = "agents/example.md"`, `hook = "hooks/test.sh"`) are resolved relative to the `.smithers/` directory.
@@ -182,12 +203,16 @@ Written to and read from `.smithers/features/<feature>/checkpoint.toml`.
 #[derive(Serialize, Deserialize)]
 struct Checkpoint {
     #[serde(rename = "loop")]
-    loop_name: String,       // which loop was running
-    current_step: String,    // step that just completed
-    last_signal: String,     // the signal that step produced
-    iteration: u32,          // total steps executed so far
-    prompt: String,          // the user's task prompt (--prompt flag)
+    loop_name: String,                  // which loop was running
+    current_step: String,               // step that just completed
+    last_signal: String,                // the signal that step produced
+    iteration: u32,                     // total steps executed so far
+    prompt: String,                     // the user's task prompt (--prompt flag)
+    #[serde(default)]
+    pass_counts: IndexMap<String, u32>, // per-step completion counts
 }
 ```
 
 The `prompt` field stores the user's task prompt so that `--resume` can continue with the same task. On resume, the checkpoint's prompt is used unless `--prompt` is explicitly provided (same override pattern as `--loop`).
+
+The `pass_counts` field records how many times each step has been checkpoint-committed. It drives the `[steps.x.limit]` overflow check and is `#[serde(default)]` so pre-feature checkpoints load with an empty map.

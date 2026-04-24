@@ -43,6 +43,10 @@ Inter-step context is handled via file-based handoff (`handoff.md` in the featur
 
 **`prompt` field**: The checkpoint stores the task prompt so that `--resume` can continue with the same task without requiring the user to re-specify `--prompt`. If `--prompt` is provided alongside `--resume`, the flag value takes precedence (same pattern as `--loop`).
 
+**`pass_counts` field**: Maps each step name to how many times it has completed and been checkpoint-committed. Used by the `[steps.x.limit]` overflow check (see `engine.md`). The field is declared `#[serde(default)]`, so pre-feature checkpoints load with an empty map — resuming a pre-feature run starts counting from zero, accepted as a soft trade-off.
+
+Crash semantics: because `pass_counts` is written inside the same checkpoint that records the step completion, a crash between step completion and checkpoint rename loses one count. The cap is therefore a soft upper bound under crash-restart cycles; the run as a whole is still at-least-once.
+
 ---
 
 ## Fresh Run
