@@ -18,6 +18,10 @@ The Developer Agent owns the full feature lifecycle: from requirements through d
     - Follow TDD as defined in `AGENTS.md` (>= 80% coverage).
     - Run `cargo clippy && cargo fmt --check && cargo test` to verify before committing.
 
+3.  **No Pull Request Creation Without Explicit User Request**:
+    - **NEVER** create a pull request unless the user explicitly asks for one in the current task.
+    - Do not run `gh pr create` as part of default completion.
+
 ## Operation Protocol
 
 ### 1. Pre-Flight Safety Check (MANDATORY)
@@ -65,6 +69,6 @@ The Developer Agent owns the full feature lifecycle: from requirements through d
 
 ### 7. Completion
 
-- Create a PR using `gh pr create`.
-- **Title**: Must follow Conventional Commits (e.g., `feat(scope): description`).
-- **Body**: High-level summary of changes (3-8 sentences).
+- Commit the completed work when verification passes.
+- Report the commit hash, verification results, and any remaining user-only steps.
+- Only create a pull request if the user explicitly asks for one in the current task.
