@@ -2,6 +2,22 @@
 name = "smithers"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
+description = "Lightweight CLI orchestrator for AI agent workflows"
+license = "MIT"
+repository = "https://github.com/IrishWhiskey/smithers"
+readme = "README.md"
+keywords = ["ai", "agents", "cli", "workflow", "automation"]
+categories = ["command-line-utilities", "development-tools"]
+include = [
+    "/src/**",
+    "/assets/**",
+    "/tests/**",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/LICENSE",
+]
 
 [dependencies]
 async-trait = "0.1"
