@@ -73,7 +73,7 @@ Each module's `mod.rs` re-exports public items from its sibling files so externa
 - **No feature directory cleanup**: `smithers run` without `--resume` does NOT delete `features/<name>/`.
 - **Git**: Never use `git -C <path>`. Always run git commands from the working directory directly.
 - **`caveman` is a typed `[backend]` / `[steps.x.backend]` field**: engine-only setting, not forwarded as a CLI flag. Validation rejects unknown values. Valid levels: `lite`, `full`, `ultra`, `wenyan-lite`, `wenyan-full`, `wenyan-ultra`, `off`.
-- **`[steps.x.limit]` pass counter is uniform and checkpoint-committed**: every completed dispatch of a step increments `pass_counts[step]`, regardless of whether the step was reached via transition or via another step's `overflow`. The counter only rises after `write_checkpoint` succeeds, so a crash between step completion and checkpoint rename loses one count (soft cap).
+- **Cargo publishing is user-only**: Agents must NEVER run `cargo publish`, yank versions, or otherwise mutate crates.io. Agents may only run non-mutating release checks such as `cargo publish --dry-run` and `cargo package --list`; the user performs the actual publish.
 
 ## Git & Branching
 
