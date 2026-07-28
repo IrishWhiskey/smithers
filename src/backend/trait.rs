@@ -32,5 +32,21 @@ pub trait Backend: Send + Sync {
         format: OutputFormat,
         streaming: bool,
         params: &InvokeParams,
+    ) -> Result<String, BackendError> {
+        self.invoke_quiet(prompt, format, streaming, false, params)
+            .await
+    }
+
+    /// Like [`invoke`], but with an explicit `quiet` flag. When `quiet` is
+    /// true, output is captured but never echoed to stdout — used by the
+    /// parallel step, which renders its own progress display instead of
+    /// letting concurrent agents write raw output over each other.
+    async fn invoke_quiet(
+        &self,
+        prompt: &str,
+        format: OutputFormat,
+        streaming: bool,
+        quiet: bool,
+        params: &InvokeParams,
     ) -> Result<String, BackendError>;
 }

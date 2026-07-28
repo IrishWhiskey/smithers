@@ -73,6 +73,9 @@ pub enum SmithersError {
 
     #[error(transparent)]
     Io(#[from] io::Error),
+
+    #[error("{0}")]
+    Other(String),
 }
 
 #[cfg(test)]

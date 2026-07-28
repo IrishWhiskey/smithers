@@ -19,18 +19,32 @@ trait Backend: Send + Sync {
 
     /// Invoke the backend with the given prompt and per-step parameters.
     /// If streaming is enabled, streams raw output to stdout in real-time.
-    /// Returns the full captured output for signal parsing.
+    /// Returns the full captured output for signal parsing. Default-provided:
+    /// delegates to `invoke_quiet` with `quiet = false`.
     async fn invoke(
         &self,
         prompt: &str,
         format: OutputFormat,
         streaming: bool,
         params: &InvokeParams,
+    ) -> Result<String, BackendError> { ... }
+
+    /// Like `invoke`, but with an explicit `quiet` flag. Required — every
+    /// implementation provides this; `invoke` is the convenience wrapper.
+    async fn invoke_quiet(
+        &self,
+        prompt: &str,
+        format: OutputFormat,
+        streaming: bool,
+        quiet: bool,
+        params: &InvokeParams,
     ) -> Result<String, BackendError>;
 }
 ```
 
 The engine needs dynamic dispatch (`Box<dyn Backend>`) because different steps can use different backends. `#[async_trait]` (from the `async-trait` crate) is used to make the trait object-safe — it desugars the `async fn` into a `-> Pin<Box<dyn Future>>` return type. The `Send + Sync` bounds are required for the boxed trait object to be held across `.await` points in the tokio runtime.
+
+`invoke_quiet`'s `quiet` flag exists for the parallel step (see [data-models.md](data-models.md)): when several agents run concurrently, letting each one echo raw output to stdout would interleave their output into an unreadable mess, so the parallel step passes `quiet = true` and renders its own per-item progress instead. `run_command` (the shared process-spawning helper both `invoke` and `invoke_quiet` bottom out in) takes the same flag and simply skips the stdout echo when `streaming` is `false` and `quiet` is `true`; streamed output is unaffected since the parallel step always invokes with `streaming = false`.
 
 ---
 

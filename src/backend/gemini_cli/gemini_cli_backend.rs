@@ -101,16 +101,17 @@ impl Backend for GeminiCliBackend {
         GEMINI_COMMAND
     }
 
-    async fn invoke(
+    async fn invoke_quiet(
         &self,
         prompt: &str,
         format: OutputFormat,
         streaming: bool,
+        quiet: bool,
         params: &InvokeParams,
     ) -> Result<String, BackendError> {
         let args = self.build_args(format, params);
         let acp_format = if streaming { Some(format) } else { None };
-        run_command(GEMINI_COMMAND, &args, prompt, acp_format, streaming).await
+        run_command(GEMINI_COMMAND, &args, prompt, acp_format, streaming, quiet).await
     }
 }
 

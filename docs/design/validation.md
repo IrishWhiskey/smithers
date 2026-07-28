@@ -23,6 +23,7 @@ Validation runs as a distinct phase before the engine starts. It collects all er
 | 15 | On `--resume`: checkpoint file exists for the given feature | Error |
 | 16 | On `--resume`: checkpoint's `loop_name` matches `--loop` argument (if provided) | Error |
 | 17 | On `--resume`: checkpoint's `current_step` and its transition target exist in the current loop | Error |
+| 18 | Parallel steps: agent `.md` file exists, `backend` override (if any) is valid, transition targets are `LOOP_COMPLETE` or a defined step | Error |
 
 ## Implementation
 

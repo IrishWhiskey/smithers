@@ -12,13 +12,15 @@ use crate::error::BackendError;
 ///
 /// When `streaming` is true, stdout is captured via [`tee_stdout`] (with
 /// optional ACP formatting). When false, stdout is buffered and echoed in one
-/// shot.
+/// shot — unless `quiet` is true, in which case output is captured silently
+/// (used by the parallel step, which handles its own display).
 pub async fn run_command(
     command: &str,
     args: &[String],
     prompt: &str,
     format: Option<OutputFormat>,
     streaming: bool,
+    quiet: bool,
 ) -> Result<String, BackendError> {
     let mut child = Command::new(command)
         .args(args)
@@ -39,9 +41,11 @@ pub async fn run_command(
         let mut reader = BufReader::new(stdout);
         let mut buf = String::new();
         reader.read_to_string(&mut buf).await?;
-        let mut stdout_writer = tokio::io::stdout();
-        stdout_writer.write_all(buf.as_bytes()).await?;
-        stdout_writer.flush().await?;
+        if !quiet {
+            let mut stdout_writer = tokio::io::stdout();
+            stdout_writer.write_all(buf.as_bytes()).await?;
+            stdout_writer.flush().await?;
+        }
         buf
     };
 

@@ -1,6 +1,6 @@
 # Engine (State Machine Executor)
 
-The engine is the core of Smithers. It is a sequential loop — no concurrency within a run.
+The engine is the core of Smithers. It is a sequential loop of steps — no concurrency *between* steps. A single step can still fan out internally: a parallel step runs multiple agent invocations concurrently before the loop advances to the next step (see [Parallel Step Execution](#parallel-step-execution) below).
 
 ## LOOP_COMPLETE
 
@@ -60,6 +60,12 @@ fn run(workflow, config, feature, prompt, resume) -> Result<()>:
                     Err(HookError::InsufficientTransitions) =>
                         return Err(abort — hook exited non-zero
                             but has no fail transition)
+
+            Parallel =>
+                // fans out concurrently within this single step; see
+                // "Parallel Step Execution" below
+                sig = run_parallel_step(step, agents, backend_pool)
+                write_checkpoint(feature, workflow, step, sig, iteration)
 
         next = step.transitions[signal]
         if next == "LOOP_COMPLETE":
@@ -128,6 +134,27 @@ Raw stdout is never forwarded between steps. This keeps each agent's context win
 6. Return the signal
 
 Hooks do not have a retry mechanism — they are deterministic (see PRD deviation note above).
+
+The hook's environment includes `SMITHERS_FEATURE_DIR`, set to the feature directory's absolute path, so a hook script can read or write artifacts there without the caller having to pass the path explicitly.
+
+---
+
+## Parallel Step Execution
+
+A parallel step (`ParallelStep`, see [data-models.md](data-models.md#parallel-step)) runs one agent invocation per item in a JSON work queue instead of a single invocation per step iteration:
+
+1. Read the queue file from the feature directory and extract the item array under `queue_field`.
+2. If the queue is empty, skip straight to the first transition (conventionally `ALL_COMPLETE`) without invoking the backend.
+3. Otherwise, process items in batches of `max_concurrent`. For each item in a batch:
+   - Write the item to its own file (derived from `item_file`, e.g. `current_item_0.json`)
+   - Assemble the prompt via the same [prompt assembly](prompt-assembly.md) path agent steps use, with the item context appended under the task prompt
+   - Invoke the backend with `invoke_quiet(..., quiet = true, ...)` — output is captured but not echoed, since concurrent agents would otherwise interleave raw output on stdout
+4. Await the batch via `FuturesUnordered` so each invocation reports success or failure as soon as it finishes, rather than waiting for the slowest one.
+5. A failed invocation is retried up to `max_retries` (falling back to `Config.max_retries`) before being counted as failed.
+6. After each batch, write `<feature_dir>/parallel_status.json` with `total`, `succeeded`, `failed`, `remaining`, and `percent`.
+7. Once every item has settled, return the first signal defined in the step's `transitions` — regardless of how many items failed. Per-item failures are visible in `parallel_status.json`, not propagated as a step error.
+
+Like hook steps, parallel steps have no outer retry — retries happen per item, inside the step.
 
 ---
 

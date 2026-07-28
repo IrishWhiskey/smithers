@@ -7,8 +7,69 @@ use serde::Deserialize;
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]
 pub enum Step {
+    Parallel(ParallelStep),
     Agent(AgentStep),
     Hook(HookStep),
+}
+
+/// Runs multiple instances of the same agent concurrently, one per item in a
+/// work queue.
+///
+/// The `queue_file` is a JSON file (relative to the feature directory)
+/// containing an array of work items under `queue_field`. Each item is
+/// written to `item_file` and handed to a separate agent invocation; up to
+/// `max_concurrent` invocations run at once. All items share the same agent
+/// definition, backend, and task prompt.
+///
+/// ```toml
+/// [steps.audit_all]
+/// parallel = "agents/audit_controller.md"
+/// queue_file = "artifacts/controller_queue.json"
+/// queue_field = "remaining"
+/// item_file = "artifacts/current_item.json"
+/// max_concurrent = 4
+///
+/// [steps.audit_all.backend]
+/// model = "opus"
+///
+/// [steps.audit_all.transitions]
+/// ALL_COMPLETE = "cross_check"
+/// ```
+#[derive(Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct ParallelStep {
+    /// Path to the agent markdown file (same convention as `AgentStep::agent`).
+    pub parallel: PathBuf,
+    /// Path (relative to the feature dir) to a JSON file containing the work queue.
+    pub queue_file: String,
+    /// JSON field in the queue file holding the array of items.
+    #[serde(default = "default_queue_field")]
+    pub queue_field: String,
+    /// Path (relative to the feature dir) where each item is written before
+    /// its agent invocation. Concurrent invocations get distinct files derived
+    /// from this base name.
+    #[serde(default = "default_item_file")]
+    pub item_file: String,
+    /// Maximum number of concurrent agent invocations.
+    #[serde(default = "default_max_concurrent")]
+    pub max_concurrent: usize,
+    #[serde(default)]
+    pub backend: Option<BackendStepConfig>,
+    /// Per-item retry budget on backend error. Falls back to the global default.
+    pub max_retries: Option<u32>,
+    pub transitions: HashMap<String, String>,
+}
+
+fn default_queue_field() -> String {
+    "items".to_string()
+}
+
+fn default_item_file() -> String {
+    "artifacts/current_item.json".to_string()
+}
+
+fn default_max_concurrent() -> usize {
+    4
 }
 
 #[derive(Deserialize, Debug)]

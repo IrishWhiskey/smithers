@@ -104,8 +104,21 @@ struct Workflow {
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Step {
+    Parallel(ParallelStep),
     Agent(AgentStep),
     Hook(HookStep),
+}
+
+#[derive(Deserialize)]
+struct ParallelStep {
+    parallel: PathBuf,
+    queue_file: String,
+    queue_field: String,      // default "items"
+    item_file: String,        // default "artifacts/current_item.json"
+    max_concurrent: usize,     // default 4
+    backend: Option<BackendStepConfig>,
+    max_retries: Option<u32>,
+    transitions: HashMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -171,6 +184,29 @@ Agent and hook paths in step definitions (e.g., `agent = "agents/example.md"`, `
 **Caveat — untagged deserialization**: `#[serde(untagged)]` produces poor error messages on malformed input. When deserialization fails, serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. A typo like `agnet = "..."` would produce an error about `hook` being missing. If this proves painful in practice, replace with a custom deserializer that inspects key presence directly.
 
 **Caveat — unknown fields**: Both `AgentStep` and `HookStep` use `#[serde(deny_unknown_fields)]` to reject typos and misplaced keys at parse time. This interacts with `#[serde(untagged)]` on the `Step` enum — if a key is misspelled (e.g., `agnet` instead of `agent`), serde reports the error from the *last* variant attempted (`HookStep`), not the one the user intended. Validation catches the remaining semantic errors (e.g., check #12 for hook transition count).
+
+### Parallel Step
+
+A `ParallelStep` runs one agent invocation per item in a JSON work queue, up to `max_concurrent` at a time, instead of a single invocation per step iteration:
+
+```toml
+[steps.audit_all]
+parallel = "agents/audit_controller.md"
+queue_file = "artifacts/controller_queue.json"   # relative to the feature dir
+queue_field = "remaining"                        # array field in the queue file; default "items"
+item_file = "artifacts/current_item.json"        # base name for per-item files; default shown
+max_concurrent = 8                               # default 4
+
+[steps.audit_all.backend]
+model = "opus"
+
+[steps.audit_all.transitions]
+ALL_COMPLETE = "cross_check"
+```
+
+Each item is written to a distinct file derived from `item_file` (e.g. `current_item_0.json`, `current_item_1.json`, ...) before its agent invocation, and invocations report completion via `FuturesUnordered` rather than waiting for the slowest agent in a batch. A failed invocation is retried up to `max_retries` (falling back to `Config.max_retries`) before being counted as failed; per-item failures are tallied in `<feature_dir>/parallel_status.json` and do not abort the step — the first key in `transitions` (conventionally `ALL_COMPLETE`) fires once every item has settled, whether it succeeded or not. `Step::Parallel` is listed first in the untagged enum since `ParallelStep` and `AgentStep` are otherwise structurally close (both carry `backend`, `max_retries`, `transitions`).
+
+Parallel-step output is captured quietly (not echoed to stdout) since concurrent agents would otherwise interleave raw output — see `Backend::invoke_quiet` in [backend.md](backend.md).
 
 ---
 

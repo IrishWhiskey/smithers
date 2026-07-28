@@ -327,6 +327,81 @@ mod tests {
     }
 
     #[test]
+    fn untagged_distinguishes_parallel_from_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_workflow(
+            dir.path(),
+            "workflow.toml",
+            r#"
+            name = "w"
+            entry = "audit_all"
+            max_iterations = 1
+
+            [steps.audit_all]
+            parallel = "agents/audit_controller.md"
+            queue_file = "artifacts/controller_queue.json"
+
+            [steps.audit_all.transitions]
+            ALL_COMPLETE = "LOOP_COMPLETE"
+            "#,
+        );
+
+        let workflow = load_workflow(&path).unwrap();
+        let Step::Parallel(p) = &workflow.steps["audit_all"] else {
+            panic!(
+                "expected Step::Parallel, got: {:?}",
+                workflow.steps["audit_all"]
+            );
+        };
+        assert_eq!(p.parallel, PathBuf::from("agents/audit_controller.md"));
+        assert_eq!(p.queue_file, "artifacts/controller_queue.json");
+        // Defaults apply when omitted.
+        assert_eq!(p.queue_field, "items");
+        assert_eq!(p.item_file, "artifacts/current_item.json");
+        assert_eq!(p.max_concurrent, 4);
+    }
+
+    #[test]
+    fn parallel_step_explicit_fields_override_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_workflow(
+            dir.path(),
+            "workflow.toml",
+            r#"
+            name = "w"
+            entry = "audit_all"
+            max_iterations = 1
+
+            [steps.audit_all]
+            parallel = "agents/audit_controller.md"
+            queue_file = "artifacts/controller_queue.json"
+            queue_field = "remaining"
+            item_file = "artifacts/current_item.json"
+            max_concurrent = 8
+            max_retries = 2
+
+            [steps.audit_all.backend]
+            model = "opus"
+
+            [steps.audit_all.transitions]
+            ALL_COMPLETE = "LOOP_COMPLETE"
+            "#,
+        );
+
+        let workflow = load_workflow(&path).unwrap();
+        let Step::Parallel(p) = &workflow.steps["audit_all"] else {
+            panic!("expected Step::Parallel");
+        };
+        assert_eq!(p.queue_field, "remaining");
+        assert_eq!(p.max_concurrent, 8);
+        assert_eq!(p.max_retries, Some(2));
+        assert_eq!(
+            p.backend.as_ref().and_then(BackendStepConfig::model),
+            Some("opus")
+        );
+    }
+
+    #[test]
     fn malformed_toml_returns_workflow_parse_error() {
         let dir = tempfile::tempdir().unwrap();
         let path = write_workflow(dir.path(), "workflow.toml", "this is not valid toml [[[");
