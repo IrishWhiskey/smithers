@@ -52,6 +52,16 @@ pub fn validate(
             Step::Hook(hook_step) => {
                 validate_hook_step(step_name, hook_step, workflow, smithers_dir, &mut errors);
             }
+            Step::Parallel(parallel_step) => {
+                validate_parallel_step(
+                    step_name,
+                    parallel_step,
+                    config,
+                    workflow,
+                    smithers_dir,
+                    &mut errors,
+                );
+            }
         }
     }
 
@@ -180,34 +190,75 @@ fn validate_agent_step(
         }
     }
 
-    // Check 10: per-step backend override is valid.
-    if let Some(backend_config) = &agent_step.backend {
-        if let Some(backend_name) = backend_config.backend_name() {
-            if !is_valid_backend(backend_name, config) {
-                errors.push(ValidationError::BackendOverrideNotDefined {
-                    step: step_name.to_string(),
-                    backend: backend_name.to_string(),
-                });
-            } else {
-                // Check CLI is in PATH for the overridden backend.
-                if let Ok(backend) = create_backend(backend_name, config) {
-                    if !is_command_in_path(backend.command()) {
-                        errors.push(ValidationError::BackendCliNotFound {
-                            backend: backend_name.to_string(),
-                            command: backend.command().to_string(),
-                        });
-                    }
-                }
-            }
-        }
-        validate_caveman(
-            backend_config.caveman(),
-            format!(" in step '{step_name}'"),
-            errors,
-        );
-    }
+    validate_step_backend_override(step_name, agent_step.backend.as_ref(), config, errors);
 
     for target in agent_step.transitions.values() {
+        if target != LOOP_COMPLETE && !workflow.steps.contains_key(target) {
+            errors.push(ValidationError::InvalidTransitionTarget {
+                step: step_name.to_string(),
+                target: target.clone(),
+            });
+        }
+    }
+}
+
+/// Checks 10 and the typed `caveman` field: per-step backend override is a
+/// known backend with its CLI in PATH, and any `caveman` override parses.
+/// Shared by agent and parallel steps, which both carry an
+/// `Option<BackendStepConfig>`.
+fn validate_step_backend_override(
+    step_name: &str,
+    backend_config: Option<&crate::workflow::BackendStepConfig>,
+    config: &Config,
+    errors: &mut Vec<ValidationError>,
+) {
+    let Some(backend_config) = backend_config else {
+        return;
+    };
+
+    if let Some(backend_name) = backend_config.backend_name() {
+        if !is_valid_backend(backend_name, config) {
+            errors.push(ValidationError::BackendOverrideNotDefined {
+                step: step_name.to_string(),
+                backend: backend_name.to_string(),
+            });
+        } else if let Ok(backend) = create_backend(backend_name, config) {
+            if !is_command_in_path(backend.command()) {
+                errors.push(ValidationError::BackendCliNotFound {
+                    backend: backend_name.to_string(),
+                    command: backend.command().to_string(),
+                });
+            }
+        }
+    }
+    validate_caveman(
+        backend_config.caveman(),
+        format!(" in step '{step_name}'"),
+        errors,
+    );
+}
+
+/// Checks 4 (agent file existence) and 8 (transition targets) for a parallel
+/// step, plus the shared backend-override check.
+fn validate_parallel_step(
+    step_name: &str,
+    parallel_step: &crate::workflow::ParallelStep,
+    config: &Config,
+    workflow: &Workflow,
+    smithers_dir: &Path,
+    errors: &mut Vec<ValidationError>,
+) {
+    let agent_path = smithers_dir.join(&parallel_step.parallel);
+    if !agent_path.exists() {
+        errors.push(ValidationError::AgentFileNotFound {
+            path: parallel_step.parallel.display().to_string(),
+            reason: "file not found".to_string(),
+        });
+    }
+
+    validate_step_backend_override(step_name, parallel_step.backend.as_ref(), config, errors);
+
+    for target in parallel_step.transitions.values() {
         if target != LOOP_COMPLETE && !workflow.steps.contains_key(target) {
             errors.push(ValidationError::InvalidTransitionTarget {
                 step: step_name.to_string(),
@@ -323,6 +374,7 @@ fn reachable_steps(workflow: &Workflow) -> HashSet<String> {
             match step {
                 Step::Agent(a) => a.transitions.values().for_each(&mut enqueue),
                 Step::Hook(h) => h.transitions.values().for_each(&mut enqueue),
+                Step::Parallel(p) => p.transitions.values().for_each(&mut enqueue),
             }
         }
     }
@@ -988,6 +1040,168 @@ mod tests {
             .warnings
             .iter()
             .any(|w| matches!(w, ValidationWarning::UnreachableStep(name) if name == "orphan")));
+    }
+
+    // ── Parallel step: agent file missing ───────────────────────────
+
+    #[test]
+    fn parallel_step_agent_file_missing() {
+        let dir = TempDir::new().unwrap();
+
+        let mut transitions = HashMap::new();
+        transitions.insert("ALL_COMPLETE".into(), "LOOP_COMPLETE".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "audit_all".into(),
+            Step::Parallel(crate::workflow::ParallelStep {
+                parallel: PathBuf::from("missing_controller.md"),
+                queue_file: "artifacts/queue.json".into(),
+                queue_field: "items".into(),
+                item_file: "artifacts/current_item.json".into(),
+                max_concurrent: 4,
+                backend: None,
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "audit_all".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::AgentFileNotFound { path, .. } if path == "missing_controller.md"
+        )));
+    }
+
+    // ── Parallel step: invalid transition target ────────────────────
+
+    #[test]
+    fn parallel_step_invalid_transition_target() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut transitions = HashMap::new();
+        transitions.insert("ALL_COMPLETE".into(), "nonexistent_step".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "audit_all".into(),
+            Step::Parallel(crate::workflow::ParallelStep {
+                parallel: PathBuf::from(&agent_file),
+                queue_file: "artifacts/queue.json".into(),
+                queue_field: "items".into(),
+                item_file: "artifacts/current_item.json".into(),
+                max_concurrent: 4,
+                backend: None,
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "audit_all".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::InvalidTransitionTarget { step, target }
+                if step == "audit_all" && target == "nonexistent_step"
+        )));
+    }
+
+    // ── Parallel step: backend override not defined ─────────────────
+
+    #[test]
+    fn parallel_step_backend_override_not_defined() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut transitions = HashMap::new();
+        transitions.insert("ALL_COMPLETE".into(), "LOOP_COMPLETE".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "audit_all".into(),
+            Step::Parallel(crate::workflow::ParallelStep {
+                parallel: PathBuf::from(&agent_file),
+                queue_file: "artifacts/queue.json".into(),
+                queue_field: "items".into(),
+                item_file: "artifacts/current_item.json".into(),
+                max_concurrent: 4,
+                backend: Some(BackendStepConfig::Name("missing_backend".into())),
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "audit_all".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        assert!(result.errors.iter().any(|e| matches!(
+            e,
+            ValidationError::BackendOverrideNotDefined { step, backend }
+                if step == "audit_all" && backend == "missing_backend"
+        )));
+    }
+
+    // ── Parallel step: valid config produces no errors ───────────────
+
+    #[test]
+    fn parallel_step_valid_config_no_errors() {
+        let dir = TempDir::new().unwrap();
+        let agent_file = write_agent_file(dir.path());
+
+        let mut transitions = HashMap::new();
+        transitions.insert("ALL_COMPLETE".into(), "LOOP_COMPLETE".into());
+
+        let mut steps = IndexMap::new();
+        steps.insert(
+            "audit_all".into(),
+            Step::Parallel(crate::workflow::ParallelStep {
+                parallel: PathBuf::from(&agent_file),
+                queue_file: "artifacts/queue.json".into(),
+                queue_field: "items".into(),
+                item_file: "artifacts/current_item.json".into(),
+                max_concurrent: 4,
+                backend: None,
+                max_retries: None,
+                transitions,
+            }),
+        );
+
+        let wf = Workflow {
+            name: "test-loop".into(),
+            entry: "audit_all".into(),
+            max_iterations: 10,
+            steps,
+        };
+
+        let result = validate(&valid_config(), &wf, dir.path(), None);
+        let non_cli_errors: Vec<_> = result
+            .errors
+            .iter()
+            .filter(|e| !matches!(e, ValidationError::BackendCliNotFound { .. }))
+            .collect();
+        assert!(
+            non_cli_errors.is_empty(),
+            "unexpected errors: {non_cli_errors:?}"
+        );
     }
 
     // ── Checks 16–18: Resume checkpoint scenarios ───────────────────

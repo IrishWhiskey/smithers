@@ -38,11 +38,12 @@ impl Backend for CustomBackend {
         &self.command
     }
 
-    async fn invoke(
+    async fn invoke_quiet(
         &self,
         prompt: &str,
         _format: OutputFormat,
         streaming: bool,
+        quiet: bool,
         params: &InvokeParams,
     ) -> Result<String, BackendError> {
         let mut args = self.invariant_args.clone();
@@ -61,7 +62,7 @@ impl Backend for CustomBackend {
             args.push(value.clone());
         }
 
-        run_command(&self.command, &args, prompt, None, streaming).await
+        run_command(&self.command, &args, prompt, None, streaming, quiet).await
     }
 }
 

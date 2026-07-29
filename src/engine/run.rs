@@ -11,7 +11,7 @@ use crate::backend::{create_backend, resolve_format, Backend, InvokeParams};
 use crate::checkpoint::{write_checkpoint, Checkpoint};
 use crate::config::{Config, OutputFormat};
 use crate::error::{SmithersError, ValidationError, ValidationResult};
-use crate::workflow::{AgentStep, Step, Workflow, LOOP_COMPLETE};
+use crate::workflow::{BackendStepConfig, ParallelStep, Step, Workflow, LOOP_COMPLETE};
 
 use super::caveman::CavemanLevel;
 use super::hook_signal::signal_from_exit_status;
@@ -52,11 +52,11 @@ pub async fn run(
     .await
 }
 
-/// Resolve the effective backend name for an agent step.
-fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'a str {
-    agent_step
-        .backend
-        .as_ref()
+/// Resolve the effective backend name for a step's backend override, falling
+/// back to the global default. Shared by agent and parallel steps, which both
+/// carry an `Option<BackendStepConfig>`.
+fn resolve_backend_name<'a>(backend: Option<&'a BackendStepConfig>, config: &'a Config) -> &'a str {
+    backend
         .and_then(|b| b.backend_name())
         .unwrap_or(&config.backend.name)
 }
@@ -74,13 +74,11 @@ fn resolve_backend_name<'a>(agent_step: &'a AgentStep, config: &'a Config) -> &'
 /// but `engine::run` is public API and callers may invoke it without
 /// validation.
 fn resolve_invoke_params(
-    agent_step: &AgentStep,
+    backend: Option<&BackendStepConfig>,
     step_name: &str,
     config: &Config,
 ) -> Result<(InvokeParams, Option<CavemanLevel>), SmithersError> {
-    let model = agent_step
-        .backend
-        .as_ref()
+    let model = backend
         .and_then(|b| b.model())
         .map(|s| s.to_string())
         .or_else(|| config.backend.model.clone());
@@ -90,7 +88,7 @@ fn resolve_invoke_params(
     // (with `None` for the `off` sentinel).
     let global_caveman = parse_caveman_layer(config.backend.caveman.as_deref(), "")?;
     let step_caveman = parse_caveman_layer(
-        agent_step.backend.as_ref().and_then(|b| b.caveman()),
+        backend.and_then(|b| b.caveman()),
         &format!(" in step '{step_name}'"),
     )?;
     // Step wins over global; `off` at the step layer disables a global default.
@@ -99,7 +97,7 @@ fn resolve_invoke_params(
     // Build the merged param map for the backend. `caveman` is no longer
     // reserved, so any entry under `[backend.params]` flows through verbatim.
     let mut params = config.backend.params.clone();
-    if let Some(step_backend) = agent_step.backend.as_ref() {
+    if let Some(step_backend) = backend {
         params.extend(step_backend.params().clone());
     }
 
@@ -135,13 +133,18 @@ async fn run_loop(
     checkpoint: Option<Checkpoint>,
     shutdown: Arc<AtomicBool>,
 ) -> Result<(), SmithersError> {
-    // Load all agent files referenced by the workflow.
+    // Load all agent files referenced by the workflow (agent and parallel steps).
     let mut agents: HashMap<PathBuf, Agent> = HashMap::new();
     for step in workflow.steps.values() {
-        if let Step::Agent(agent_step) = step {
-            if !agents.contains_key(&agent_step.agent) {
-                let path = smithers_dir.join(&agent_step.agent);
-                agents.insert(agent_step.agent.clone(), load_agent(&path)?);
+        let agent_path = match step {
+            Step::Agent(a) => Some(&a.agent),
+            Step::Parallel(p) => Some(&p.parallel),
+            Step::Hook(_) => None,
+        };
+        if let Some(path) = agent_path {
+            if !agents.contains_key(path) {
+                let full_path = smithers_dir.join(path);
+                agents.insert(path.clone(), load_agent(&full_path)?);
             }
         }
     }
@@ -150,8 +153,13 @@ async fn run_loop(
     // backend reuse one instance.
     let mut backends: HashMap<String, (Box<dyn Backend>, OutputFormat)> = HashMap::new();
     for step in workflow.steps.values() {
-        if let Step::Agent(agent_step) = step {
-            let backend_name = resolve_backend_name(agent_step, config);
+        let step_backend = match step {
+            Step::Agent(a) => Some(a.backend.as_ref()),
+            Step::Parallel(p) => Some(p.backend.as_ref()),
+            Step::Hook(_) => None,
+        };
+        if let Some(step_backend) = step_backend {
+            let backend_name = resolve_backend_name(step_backend, config);
             if backends.contains_key(backend_name) {
                 continue;
             }
@@ -175,6 +183,7 @@ async fn run_loop(
             })?;
             let next = match step {
                 Step::Agent(a) => a.transitions.get(&cp.last_signal),
+                Step::Parallel(p) => p.transitions.get(&cp.last_signal),
                 Step::Hook(h) => h.transitions.get(&cp.last_signal),
             }
             .ok_or_else(|| SmithersError::CheckpointStale {
@@ -204,6 +213,7 @@ async fn run_loop(
 
         let step_type = match step {
             Step::Agent(_) => "agent",
+            Step::Parallel(_) => "parallel",
             Step::Hook(_) => "hook",
         };
         eprintln!("\n── Step {iteration}: {current_step_name} ({step_type}) ──");
@@ -211,10 +221,10 @@ async fn run_loop(
         let (signal, next) = match step {
             Step::Agent(agent_step) => {
                 let agent = &agents[&agent_step.agent];
-                let backend_name = resolve_backend_name(agent_step, config);
+                let backend_name = resolve_backend_name(agent_step.backend.as_ref(), config);
                 let max_retries = agent_step.max_retries.unwrap_or(config.max_retries);
                 let (invoke_params, caveman_level) =
-                    resolve_invoke_params(agent_step, &current_step_name, config)?;
+                    resolve_invoke_params(agent_step.backend.as_ref(), &current_step_name, config)?;
 
                 let prompt_ctx = PromptContext {
                     step_name: &current_step_name,
@@ -246,10 +256,55 @@ async fn run_loop(
                 (sig, next)
             }
 
+            Step::Parallel(parallel_step) => {
+                let agent = &agents[&parallel_step.parallel];
+                let backend_name = resolve_backend_name(parallel_step.backend.as_ref(), config);
+                let max_retries = parallel_step.max_retries.unwrap_or(config.max_retries);
+                let (invoke_params, caveman_level) = resolve_invoke_params(
+                    parallel_step.backend.as_ref(),
+                    &current_step_name,
+                    config,
+                )?;
+
+                let prompt_ctx = PromptContext {
+                    step_name: &current_step_name,
+                    incoming_signal: incoming_signal.as_deref(),
+                    feature_dir: &feature_dir,
+                    caveman: caveman_level,
+                };
+
+                let sig = execute_parallel_step(
+                    &ParallelStepContext {
+                        parallel_step,
+                        agent,
+                        backend_instance: &backends[backend_name],
+                        invoke_params: &invoke_params,
+                        max_retries,
+                        feature_dir: &feature_dir,
+                        prompt_ctx: &prompt_ctx,
+                    },
+                    prompt,
+                    &shutdown,
+                )
+                .await?;
+
+                let next = parallel_step
+                    .transitions
+                    .get(&sig)
+                    .cloned()
+                    .ok_or_else(|| SmithersError::NoTransitionForSignal {
+                        step: current_step_name.clone(),
+                        signal: sig.clone(),
+                    })?;
+                (sig, next)
+            }
+
             Step::Hook(hook_step) => {
                 let hook_path = smithers_dir.join(&hook_step.hook);
 
-                let sig = execute_hook_step(&hook_path, &hook_step.transitions, &shutdown).await?;
+                let sig =
+                    execute_hook_step(&hook_path, &hook_step.transitions, &feature_dir, &shutdown)
+                        .await?;
 
                 let next = hook_step.transitions.get(&sig).cloned().ok_or_else(|| {
                     SmithersError::NoTransitionForSignal {
@@ -299,6 +354,17 @@ struct AgentStepContext<'a> {
     invoke_params: &'a InvokeParams,
     max_retries: u32,
     step_name: &'a str,
+    prompt_ctx: &'a PromptContext<'a>,
+}
+
+/// Grouped parameters for [`execute_parallel_step`], avoiding a long argument list.
+struct ParallelStepContext<'a> {
+    parallel_step: &'a ParallelStep,
+    agent: &'a Agent,
+    backend_instance: &'a (Box<dyn Backend>, OutputFormat),
+    invoke_params: &'a InvokeParams,
+    max_retries: u32,
+    feature_dir: &'a Path,
     prompt_ctx: &'a PromptContext<'a>,
 }
 
@@ -374,15 +440,177 @@ async fn execute_agent_step(
     }
 }
 
+/// Executes a parallel step: reads a JSON work queue from the feature
+/// directory, fans out one agent invocation per item (up to `max_concurrent`
+/// at a time), and reports completions as they arrive via `FuturesUnordered`
+/// rather than waiting for the slowest agent in a batch.
+///
+/// Per-item output is captured quietly (not echoed to stdout) since
+/// concurrent agents would otherwise interleave raw output. A failed
+/// invocation is retried up to `max_retries` times before being counted as
+/// failed. Returns the first signal defined in the step's transitions
+/// (conventionally `ALL_COMPLETE`) once every item has settled.
+async fn execute_parallel_step(
+    ctx: &ParallelStepContext<'_>,
+    task_prompt: &str,
+    shutdown: &AtomicBool,
+) -> Result<String, SmithersError> {
+    let parallel_step = ctx.parallel_step;
+    let agent = ctx.agent;
+    let (backend, format) = ctx.backend_instance;
+    let invoke_params = ctx.invoke_params;
+    let max_retries = ctx.max_retries;
+    let feature_dir = ctx.feature_dir;
+    let prompt_ctx = ctx.prompt_ctx;
+
+    let queue_path = feature_dir.join(&parallel_step.queue_file);
+    let queue_content = std::fs::read_to_string(&queue_path).map_err(|e| {
+        SmithersError::Other(format!(
+            "failed to read queue file {}: {e}",
+            queue_path.display()
+        ))
+    })?;
+    let queue_json: serde_json::Value = serde_json::from_str(&queue_content).map_err(|e| {
+        SmithersError::Other(format!(
+            "failed to parse queue file {}: {e}",
+            queue_path.display()
+        ))
+    })?;
+    let items = queue_json
+        .get(&parallel_step.queue_field)
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| {
+            SmithersError::Other(format!(
+                "queue file missing '{}' array field",
+                parallel_step.queue_field
+            ))
+        })?;
+
+    let total = items.len();
+    eprintln!(
+        "  Parallel: {total} items, max {} concurrent",
+        parallel_step.max_concurrent
+    );
+
+    let first_signal = || {
+        parallel_step
+            .transitions
+            .keys()
+            .next()
+            .cloned()
+            .unwrap_or_else(|| "ALL_COMPLETE".to_string())
+    };
+
+    if total == 0 {
+        return Ok(first_signal());
+    }
+
+    let item_base = parallel_step.item_file.trim_end_matches(".json");
+    let mut succeeded = 0usize;
+    let mut failed = 0usize;
+
+    for batch_start in (0..total).step_by(parallel_step.max_concurrent) {
+        let batch_end = (batch_start + parallel_step.max_concurrent).min(total);
+        let batch = &items[batch_start..batch_end];
+
+        if batch_start > 0 {
+            eprintln!();
+        }
+
+        use futures::stream::{FuturesUnordered, StreamExt};
+
+        let backend_ref: &dyn Backend = &**backend;
+        let mut in_flight: FuturesUnordered<_> = FuturesUnordered::new();
+
+        for (offset, item) in batch.iter().enumerate() {
+            let idx = batch_start + offset;
+            let item_name = item
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("?")
+                .to_string();
+
+            let item_path = feature_dir.join(format!("{item_base}_{idx}.json"));
+            std::fs::write(
+                &item_path,
+                serde_json::to_string_pretty(item).unwrap_or_default(),
+            )
+            .map_err(|e| SmithersError::Other(format!("failed to write item file: {e}")))?;
+
+            let item_task_prompt = format!(
+                "{task_prompt}\n\n## Parallel Item\n\nItem {}/{total}.\nItem file: {}",
+                idx + 1,
+                item_path.display(),
+            );
+            let prompt_text = assemble_prompt(agent, &item_task_prompt, None, prompt_ctx);
+
+            eprintln!("  ▶ [{}/{total}] {item_name} started", idx + 1);
+
+            let fut = async move {
+                let mut attempt = 0u32;
+                loop {
+                    let result = backend_ref
+                        .invoke_quiet(&prompt_text, *format, false, true, invoke_params)
+                        .await;
+                    match result {
+                        Ok(output) => break (idx, item_name, Ok(output)),
+                        Err(e) if attempt < max_retries => {
+                            attempt += 1;
+                            eprintln!(
+                                "  warning: [{}/{total}] {item_name} attempt {attempt}/{max_retries} failed, retrying: {e}",
+                                idx + 1,
+                            );
+                        }
+                        Err(e) => break (idx, item_name, Err(e)),
+                    }
+                }
+            };
+            in_flight.push(fut);
+        }
+
+        while let Some((_idx, item_name, result)) = in_flight.next().await {
+            match result {
+                Ok(_output) => {
+                    succeeded += 1;
+                    eprintln!("  ✓ [{succeeded}/{total}] {item_name}");
+                }
+                Err(e) => {
+                    failed += 1;
+                    eprintln!("  ✗ [{}/{total}] {item_name}: {e}", succeeded + failed);
+                }
+            }
+        }
+
+        let status = serde_json::json!({
+            "total": total,
+            "succeeded": succeeded,
+            "failed": failed,
+            "remaining": total - succeeded - failed,
+            "percent": ((succeeded + failed) as f64 / total as f64 * 100.0) as u32,
+        });
+        let status_path = feature_dir.join("parallel_status.json");
+        let _ = std::fs::write(&status_path, status.to_string());
+
+        if shutdown.load(Ordering::Acquire) {
+            return Err(SmithersError::Interrupted);
+        }
+    }
+    eprintln!("  Parallel complete: {succeeded}/{total} succeeded, {failed} failed");
+
+    Ok(first_signal())
+}
+
 /// Executes a hook step. Returns the signal name.
 async fn execute_hook_step(
     hook_path: &Path,
     transitions: &indexmap::IndexMap<String, String>,
+    feature_dir: &Path,
     shutdown: &AtomicBool,
 ) -> Result<String, SmithersError> {
     let mut cmd = Command::new(hook_path);
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::inherit());
+    cmd.env("SMITHERS_FEATURE_DIR", feature_dir);
     cmd.stdin(Stdio::null());
 
     let mut child = cmd.spawn()?;
@@ -406,7 +634,7 @@ mod tests {
     use super::*;
     use crate::checkpoint::read_checkpoint;
     use crate::config::BackendConfig;
-    use crate::workflow::{HookStep, Step};
+    use crate::workflow::{AgentStep, HookStep, Step};
     use indexmap::IndexMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
@@ -478,6 +706,30 @@ mod tests {
         }
         Step::Hook(HookStep {
             hook: PathBuf::from(hook_path),
+            transitions: t,
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn make_parallel_step(
+        agent_path: &str,
+        queue_file: &str,
+        max_concurrent: usize,
+        max_retries: Option<u32>,
+        transitions: Vec<(&str, &str)>,
+    ) -> Step {
+        let mut t = HashMap::new();
+        for (k, v) in transitions {
+            t.insert(k.to_string(), v.to_string());
+        }
+        Step::Parallel(ParallelStep {
+            parallel: PathBuf::from(agent_path),
+            queue_file: queue_file.to_string(),
+            queue_field: "items".to_string(),
+            item_file: "artifacts/current_item.json".to_string(),
+            max_concurrent,
+            backend: None,
+            max_retries,
             transitions: t,
         })
     }
@@ -1132,5 +1384,246 @@ mod tests {
             }
             other => panic!("expected Validation error, got: {other:?}"),
         }
+    }
+
+    // ── Parallel step: fans out over the queue and reports completion ──
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn parallel_step_fans_out_and_completes() {
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\nexit 0\n");
+        create_agent_file(sd, "agents/controller.md", &[("ALL_COMPLETE", "Done")]);
+
+        let feature_dir = sd.join("features/feat");
+        let queue_path = feature_dir.join("artifacts/queue.json");
+        fs::create_dir_all(queue_path.parent().unwrap()).unwrap();
+        fs::write(
+            &queue_path,
+            r#"{"items": [{"name": "a"}, {"name": "b"}, {"name": "c"}]}"#,
+        )
+        .unwrap();
+
+        let workflow = make_workflow(
+            "audit_all",
+            10,
+            vec![(
+                "audit_all",
+                make_parallel_step(
+                    "agents/controller.md",
+                    "artifacts/queue.json",
+                    2,
+                    None,
+                    vec![("ALL_COMPLETE", "LOOP_COMPLETE")],
+                ),
+            )],
+        );
+        let config = make_config(script.to_str().unwrap(), vec![], 3);
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Audit every controller",
+            None,
+            no_shutdown(),
+        )
+        .await;
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
+
+        let status: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(feature_dir.join("parallel_status.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status["total"], 3);
+        assert_eq!(status["succeeded"], 3);
+        assert_eq!(status["failed"], 0);
+
+        for idx in 0..3 {
+            assert!(
+                feature_dir
+                    .join(format!("artifacts/current_item_{idx}.json"))
+                    .exists(),
+                "expected item file {idx} to be written"
+            );
+        }
+
+        let cp = read_checkpoint(&feature_dir).unwrap();
+        assert_eq!(cp.current_step, "audit_all");
+    }
+
+    // ── Parallel step: empty queue completes without invoking the backend ──
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn parallel_step_empty_queue_completes_immediately() {
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        create_agent_file(sd, "agents/controller.md", &[("ALL_COMPLETE", "Done")]);
+
+        let feature_dir = sd.join("features/feat");
+        let queue_path = feature_dir.join("artifacts/queue.json");
+        fs::create_dir_all(queue_path.parent().unwrap()).unwrap();
+        fs::write(&queue_path, r#"{"items": []}"#).unwrap();
+
+        let workflow = make_workflow(
+            "audit_all",
+            10,
+            vec![(
+                "audit_all",
+                make_parallel_step(
+                    "agents/controller.md",
+                    "artifacts/queue.json",
+                    2,
+                    None,
+                    vec![("ALL_COMPLETE", "LOOP_COMPLETE")],
+                ),
+            )],
+        );
+        // Backend command is never invoked for an empty queue.
+        let config = make_config("/bin/true", vec![], 3);
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Audit every controller",
+            None,
+            no_shutdown(),
+        )
+        .await;
+        assert!(result.is_ok(), "expected Ok, got: {result:?}");
+
+        let cp = read_checkpoint(&feature_dir).unwrap();
+        assert_eq!(cp.last_signal, "ALL_COMPLETE");
+    }
+
+    // ── Parallel step: item retries on backend error, then succeeds ────
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn parallel_step_retries_backend_error_then_succeeds() {
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+        let state_file = sd.join("state");
+
+        // First invocation fails, second (retry) succeeds.
+        let script = create_script(
+            sd,
+            "mock-backend.sh",
+            "cat > /dev/null\n\
+             STATE=\"$1\"\n\
+             COUNT=$(cat \"$STATE\" 2>/dev/null || echo 0)\n\
+             COUNT=$((COUNT + 1))\n\
+             echo $COUNT > \"$STATE\"\n\
+             if [ $COUNT -lt 2 ]; then\n\
+               exit 1\n\
+             fi\n",
+        );
+        create_agent_file(sd, "agents/controller.md", &[("ALL_COMPLETE", "Done")]);
+
+        let feature_dir = sd.join("features/feat");
+        let queue_path = feature_dir.join("artifacts/queue.json");
+        fs::create_dir_all(queue_path.parent().unwrap()).unwrap();
+        fs::write(&queue_path, r#"{"items": [{"name": "a"}]}"#).unwrap();
+
+        let workflow = make_workflow(
+            "audit_all",
+            10,
+            vec![(
+                "audit_all",
+                make_parallel_step(
+                    "agents/controller.md",
+                    "artifacts/queue.json",
+                    1,
+                    Some(2),
+                    vec![("ALL_COMPLETE", "LOOP_COMPLETE")],
+                ),
+            )],
+        );
+        let config = make_config(
+            script.to_str().unwrap(),
+            vec![state_file.to_str().unwrap().to_string()],
+            0,
+        );
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Audit every controller",
+            None,
+            no_shutdown(),
+        )
+        .await;
+        assert!(result.is_ok(), "expected Ok after retry, got: {result:?}");
+
+        let status: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(feature_dir.join("parallel_status.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status["succeeded"], 1);
+        assert_eq!(status["failed"], 0);
+    }
+
+    // ── Parallel step: failures are tallied, not fatal to the run ──────
+
+    #[tokio::test]
+    #[cfg(unix)]
+    async fn parallel_step_exhausted_retries_are_tallied_as_failed() {
+        let dir = tempdir().unwrap();
+        let sd = dir.path();
+
+        let script = create_script(sd, "mock-backend.sh", "cat > /dev/null\nexit 1\n");
+        create_agent_file(sd, "agents/controller.md", &[("ALL_COMPLETE", "Done")]);
+
+        let feature_dir = sd.join("features/feat");
+        let queue_path = feature_dir.join("artifacts/queue.json");
+        fs::create_dir_all(queue_path.parent().unwrap()).unwrap();
+        fs::write(&queue_path, r#"{"items": [{"name": "a"}, {"name": "b"}]}"#).unwrap();
+
+        let workflow = make_workflow(
+            "audit_all",
+            10,
+            vec![(
+                "audit_all",
+                make_parallel_step(
+                    "agents/controller.md",
+                    "artifacts/queue.json",
+                    2,
+                    Some(0),
+                    vec![("ALL_COMPLETE", "LOOP_COMPLETE")],
+                ),
+            )],
+        );
+        let config = make_config(script.to_str().unwrap(), vec![], 3);
+
+        let result = run_loop(
+            &workflow,
+            &config,
+            sd,
+            "feat",
+            "Audit every controller",
+            None,
+            no_shutdown(),
+        )
+        .await;
+        assert!(
+            result.is_ok(),
+            "per-item failures should not fail the run: {result:?}"
+        );
+
+        let status: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(feature_dir.join("parallel_status.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(status["succeeded"], 0);
+        assert_eq!(status["failed"], 2);
     }
 }

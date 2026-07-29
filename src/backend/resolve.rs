@@ -35,11 +35,12 @@ mod tests {
             "mock"
         }
 
-        async fn invoke(
+        async fn invoke_quiet(
             &self,
             _prompt: &str,
             _format: OutputFormat,
             _streaming: bool,
+            _quiet: bool,
             _params: &InvokeParams,
         ) -> Result<String, BackendError> {
             unimplemented!()
